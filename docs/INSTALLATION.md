@@ -1,28 +1,28 @@
 # Installation and Usage
 
-> **Note (2026-12-28):** the published `v0.1.1` release assets predate the fixes committed on `main` after v0.1.1 (maximize animation removed, minimize budgets raised to 10 / 45 / 70 ms, parallel/span rasterizer and frame pacing). Rebuild and reinstall from `main` (or wait for a newer release) to test them; they are not part of the published v0.1.1 binaries.
+> **v0.1.2 (2026-12-28):** removes the unrequested maximize animation, raises minimize budgets to 10 / 45 / 70 ms, adds scanline-span/persistent band-pool rasterization and pacing fixes, and fixes installer language detection. `v0.1.1` remains available as a historical release but lacks these fixes.
 
 ## Download
 
 Release artifacts are published on GitHub:
 
-- [v0.1.1](https://github.com/SorenLorn/Genie/releases/tag/v0.1.1)
-  - `LumenDock-Setup-0.1.1-x64.exe` — Inno Setup installer (recommended)
-  - `LumenDock-Setup-0.1.1-x64.exe.sha256`
-  - `LumenDock-v0.1.1-windows-x64.zip` — portable binaries (`lumendockd.exe`, `lumen-launch.exe`, `lumen-uia-helper.exe`, `lumen_hook.dll`, `lumen-test-app.exe`) plus `README.md` and `LICENSE`
-  - `LumenDock-v0.1.1-windows-x64.zip.sha256`
+- [v0.1.2](https://github.com/SorenLorn/Genie/releases/tag/v0.1.2)
+  - `LumenDock-Setup-0.1.2-x64.exe` — Inno Setup installer (recommended)
+  - `LumenDock-Setup-0.1.2-x64.exe.sha256`
+  - `LumenDock-v0.1.2-windows-x64.zip` — portable binaries (`lumendockd.exe`, `lumen-launch.exe`, `lumen-uia-helper.exe`, `lumen_hook.dll`, `lumen-test-app.exe`) plus `README.md` and `LICENSE`
+  - `LumenDock-v0.1.2-windows-x64.zip.sha256`
 
 Verify a download with:
 
 ```powershell
-Get-FileHash .\LumenDock-Setup-0.1.1-x64.exe -Algorithm SHA256
-Get-Content .\LumenDock-Setup-0.1.1-x64.exe.sha256
+Get-FileHash .\LumenDock-Setup-0.1.2-x64.exe -Algorithm SHA256
+Get-Content .\LumenDock-Setup-0.1.2-x64.exe.sha256
 ```
 
 ## Installer
 
 1. Exit any running Lumen Dock instance from the tray menu (**Exit Lumen Dock**). An older `lumen_hook.dll` may remain loaded in Explorer until Explorer restarts.
-2. Run `LumenDock-Setup-0.1.1-x64.exe`. The wizard selects Simplified Chinese or English from the Windows UI language.
+2. Run `LumenDock-Setup-0.1.2-x64.exe`. The wizard selects Simplified Chinese or English from the Windows UI language.
 3. Choose optional tasks:
    - Desktop shortcut
    - Start Lumen Dock when Windows starts (writes the user `Run` registry value `Lumen Dock` → `"{app}\lumen-launch.exe"`)
@@ -39,7 +39,7 @@ Extract the zip to any folder and run `lumen-launch.exe` (or `lumendockd.exe dae
 - Animations play for **process-local** window operations invoked inside a hooked application process:
   - Click the **title-bar minimize button** → Genie minimize animation.
   - Click the taskbar button / restore button → Genie restore animation.
-- **Maximize / un-maximize is native:** `SW_MAXIMIZE` / `SC_MAXIMIZE` and maximized `SW_RESTORE` / `SC_RESTORE` do not animate (an earlier v0.1.1 working build added this; it was removed on 2026-12-28).
+- **Maximize / un-maximize is native:** `SW_MAXIMIZE` / `SC_MAXIMIZE` and maximized `SW_RESTORE` / `SC_RESTORE` do not animate (an earlier v0.1.1 working build added this; it was removed in v0.1.2).
 - The first time an app is brought to the foreground, the Hook is injected and its taskbar target is pre-warmed (typically 150–300 ms).
 - **Cross-process operations stay native by design:** clicking the taskbar icon to minimize, `Win+D` / `Win+M`, and external `ShowWindow`/`ShowWindowAsync` calls from other processes. This avoids blocking Explorer and matches the current safety contract.
 - Elevated/protected applications and 32-bit processes are outside the verified support matrix.

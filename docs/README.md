@@ -2,7 +2,7 @@
 
 This directory is the entry point for all Lumen Dock documentation. User guides, developer guides and architecture notes describe the current implementation; the historical phase reports are preserved unchanged as an audit trail.
 
-> Project home: [README.md](../README.md) · Latest release: [v0.1.1](https://github.com/SorenLorn/Genie/releases/tag/v0.1.1) · Documentation review: [DOCUMENTATION_FINAL_REVIEW.md](DOCUMENTATION_FINAL_REVIEW.md)
+> Project home: [README.md](../README.md) · Latest release: [v0.1.2](https://github.com/SorenLorn/Genie/releases/tag/v0.1.2) · Documentation review: [DOCUMENTATION_FINAL_REVIEW.md](DOCUMENTATION_FINAL_REVIEW.md)
 
 ## Status Snapshot (2026-12-28)
 
@@ -10,11 +10,11 @@ This directory is the entry point for all Lumen Dock documentation. User guides,
 | :--- | :--- | :--- |
 | Build / unit tests / static checks | PASS | `cargo fmt`, `cargo clippy -D warnings`, `cargo test --workspace`, `cargo build --release --workspace` |
 | P1 remediation F-01 – F-12 | PASS, except F-04 CONDITIONAL PASS; F-06 process PASS with handle budget FAIL | [P1_REVIEW_FINDINGS_REMEDIATION_REPORT.md](P1_REVIEW_FINDINGS_REMEDIATION_REPORT.md) |
-| Hook latency (app paths) | PASS in historical 20-cycle sample (0/40 > 50 ms, old 6/18/34 ms budgets); current `main` after v0.1.1 uses 10/45/70 ms and exceeds the 50 ms cap on noisy hosts | [P1_FINAL_HOOK_LATENCY_REPORT.md](P1_FINAL_HOOK_LATENCY_REPORT.md), [PERFORMANCE.md](PERFORMANCE.md) |
+| Hook latency (app paths) | PASS in historical 20-cycle sample (0/40 > 50 ms, old 6/18/34 ms budgets); v0.1.2 uses 10/45/70 ms and exceeds the 50 ms cap on noisy hosts | [P1_FINAL_HOOK_LATENCY_REPORT.md](P1_FINAL_HOOK_LATENCY_REPORT.md), [PERFORMANCE.md](PERFORMANCE.md) |
 | First-frame presentation | PASS (20/20 after `DwmFlush`) | [P1_FINAL_VISUAL_PRESENTATION_REPORT.md](P1_FINAL_VISUAL_PRESENTATION_REPORT.md) |
 | Formal resource test (P1-4) | Execution PASS; handle budget **FAIL** (145 / 165 / 152 > 120) | [P1_FINAL_RESOURCE_BUDGET_REPORT.md](P1_FINAL_RESOURCE_BUDGET_REPORT.md) |
-| v0.1.1 features (tray, settings, scenes) | PASS in automated suites; real VM tray interaction NOT VERIFIED | [P1_P2_FEATURES_AND_DYNAMIC_SCENES_REPORT.md](P1_P2_FEATURES_AND_DYNAMIC_SCENES_REPORT.md) |
-| 2026-12-28 bugfixes on `main` after v0.1.1 | Clean diag: normal 18/18 + maximized 18/18 animations, 0 skips, 0 dropped; maximize animation removed; persistent pool p95 4.95 ms at 1920×1065. Suites: p1_p2 5/5, fallback 4/4, remediation 12/12, cross 18/18. **Not in v0.1.1 release assets.** | Local evidence under `target/fix_evidence_20261228/` + [DOCUMENTATION_FINAL_REVIEW.md](DOCUMENTATION_FINAL_REVIEW.md) |
+| v0.1.1/v0.1.2 features (tray, settings, scenes) | PASS in automated suites; real VM tray interaction NOT VERIFIED | [P1_P2_FEATURES_AND_DYNAMIC_SCENES_REPORT.md](P1_P2_FEATURES_AND_DYNAMIC_SCENES_REPORT.md) |
+| v0.1.2 bugfixes (2026-12-28) | Clean diag: normal 18/18 + maximized 18/18 animations, 0 skips, 0 dropped; maximize animation removed; persistent pool p95 4.95 ms at 1920×1065. Suites: p1_p2 5/5, fallback 4/4, remediation 12/12, cross 18/18. **Included in v0.1.2 release assets.** | Local evidence under `target/fix_evidence_20261228/` + [DOCUMENTATION_FINAL_REVIEW.md](DOCUMENTATION_FINAL_REVIEW.md) |
 | Real VM acceptance (Explorer, DPI, refresh rates, soak) | NOT VERIFIED | [P1_FINAL_RESOURCE_BUDGET_REPORT.md](P1_FINAL_RESOURCE_BUDGET_REPORT.md), [README.md](../README.md#limitations--project-status) |
 
 ## Find What You Need
@@ -42,7 +42,7 @@ This directory is the entry point for all Lumen Dock documentation. User guides,
 
 ## Reports and Historical Records
 
-Reports below are archived snapshots from their stated dates and baselines. Verdicts inside older reports (for example the 2026-12-26 P2-C report showing 109 handles within budget) reflect the binaries tested then and are **superseded** by the 2026-12-28 P1-4 resource report and the current v0.1.1 feature report. Relative links are maintained; some historical reports also contain original absolute local evidence paths.
+Reports below are archived snapshots from their stated dates and baselines. Verdicts inside older reports (for example the 2026-12-26 P2-C report showing 109 handles within budget) reflect the binaries tested then and are **superseded** by the 2026-12-28 P1-4 resource report and the current v0.1.1-era feature report. Relative links are maintained; some historical reports also contain original absolute local evidence paths.
 
 ### Current Remediation, Features and Acceptance (2026-12-27 – 2026-12-28)
 

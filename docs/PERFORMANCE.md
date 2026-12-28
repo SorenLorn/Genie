@@ -18,7 +18,7 @@ The normative budgets live in [P0_PERFORMANCE_BUDGET.md](P0_PERFORMANCE_BUDGET.m
 | Hook synchronous hold (app paths) | ≤ 50 ms hard cap |
 | Explorer cross-process call path | ≤ 5 ms (10 ms fallback threshold) |
 
-> **Current `main` tradeoff (2026-12-28, after v0.1.1):** to make minimize animation reliable on real windows, `crates/hook/src/lib.rs` now uses `CAPTURE_PRE_BUDGET_MS = 10 ms`, `CAPTURE_BUDGET_MS = 45 ms`, and `GATE_DEADLINE_MS = 70 ms` (previously 6 / 18 / 34 ms). This knowingly exceeds the P0 ≤ 50 ms hard cap on noisy hosts; clean runs measured minimize `total_hold_ms` up to 82.83 ms (orig `ShowWindow` 20.29 ms + capture 37.89 ms + gate wait 22.68 ms). The 50 ms P0 target is therefore **not met** by the current `main` branch and must not be reported as PASS.
+> **Current v0.1.2 tradeoff (2026-12-28):** to make minimize animation reliable on real windows, `crates/hook/src/lib.rs` now uses `CAPTURE_PRE_BUDGET_MS = 10 ms`, `CAPTURE_BUDGET_MS = 45 ms`, and `GATE_DEADLINE_MS = 70 ms` (previously 6 / 18 / 34 ms). This knowingly exceeds the P0 ≤ 50 ms hard cap on noisy hosts; clean runs measured minimize `total_hold_ms` up to 82.83 ms (orig `ShowWindow` 20.29 ms + capture 37.89 ms + gate wait 22.68 ms). The 50 ms P0 target is therefore **not met** by v0.1.2 and must not be reported as PASS.
 
 ## Resource Evidence Matrix
 
@@ -69,11 +69,11 @@ Report: [P1_FINAL_VISUAL_PRESENTATION_REPORT.md](P1_FINAL_VISUAL_PRESENTATION_RE
 - **Cadence probe:** 3/3 animate; minimize visual change interval mean ≈ 16.3–16.9 ms, restore ≈ 16.6–16.7 ms on 180 Hz (target 16.67 ms at 3× refresh divisor = 60 fps).
 - **Overlap / residue:** remediation 12/12, cross-process 18/18, rapid restore 210 ops, multi-window 20 scenarios — all 0 double-visible samples and 0 Ghost residue.
 
-## Post-Fix Validation (2026-12-28, main after v0.1.1 — not in v0.1.1 release assets)
+## Post-Fix Validation (v0.1.2, 2026-12-28)
 
 - **Environment:** Windows 11 build 26300, AMD Ryzen 5 4600H (6C/12T), 1920×1080 @ 180 Hz, 96 DPI; isolated test daemon (suffix), test app 1225×850; 8 minimize/restore cycles per case plus a warm cycle.
 - **Method:** `anim_cross_process_test.py` rig primitives, `HOOKTRACE`/`ANIM`/`RTRACE` local traces; release benchmark `cargo test --release -p lumendockd bench_1080p_render_frame -- --ignored --nocapture`.
-- **Object:** `target/release` binaries built from `main` after v0.1.1 (not included in the published v0.1.1 assets).
+- **Object:** `target/release` binaries built for v0.1.2 (not the superseded v0.1.1 assets).
 
 | Case | Animated | Dropped | Minimize `total_hold_ms` | Steady raster p95 | Steady frame max | Interval max |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -109,8 +109,8 @@ Additional notes: TranslucentTB's process excludes its injected `ExplorerHooks.d
 
 ## Not Verified
 
-- Current 2026-12-28 bugfix commits on `main` after v0.1.1 (budget changes, maximize animation removal, parallel rasterizer) are not in the v0.1.1 release assets and are not yet covered by the formal 10-minute resource test.
-- Formal 10-minute resource test on v0.1.1 binaries (only a 3 s/2 s/2-cycle short sample exists).
+- v0.1.2 (2026-12-28: budget changes, maximize animation removal, parallel rasterizer) has not been covered by the formal 10-minute resource test.
+- Formal 10-minute resource test on v0.1.1/v0.1.2 binaries (only the 2026-12-28 short v0.1.1 sample exists).
 - Real Explorer taskbar latency and clean-Explorer Hook version.
 - Refresh rates 60/120/144 Hz, 4K, multi-display, high/mixed DPI.
 - 8 h idle soak, 10,000-animation soak, Explorer restart ×20, UWP/WinUI/Electron, elevated/protected windows.

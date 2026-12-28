@@ -18,7 +18,7 @@ Scope: Documentation-only audit and professionalization of `https://github.com/S
   - `docs/P1_P2_FEATURES_AND_DYNAMIC_SCENES_REPORT.md` (2026-12-28)
   - historical `docs/P2_C_FINAL_ACCEPTANCE_AND_DELIVERY_REPORT.md` (2026-12-26, superseded resource numbers)
 
-Documentation edits from this audit were initially uncommitted; they are now committed on `main` together with the post-fix changes in section 10 and are **not** described as part of the published `v0.1.1` release; only the existing `v0.1.1` tag/release and its assets are referenced as published.
+Documentation edits from this audit were initially uncommitted; they were committed together with the post-fix changes and published in `v0.1.2`. The `v0.1.1` release assets remain historical and are referenced only as an older published release.
 
 ## 2. Modified and Added Files
 
@@ -111,7 +111,7 @@ Verified against current code:
 2. **Historical archive content:** older reports retain their original baselines/verdicts (including 109 handles PASS on 2026-12-26 and mentions of the legacy `win-genie-lab` remote). `docs/README.md` marks them as historical/superseded; their text was not rewritten to preserve audit evidence.
 3. **No demo media:** repository has only logo assets. README explicitly states placeholder capture list instead of inventing media.
 4. **Rendering/visual verification:** Mermaid diagrams were checked for syntax and content consistency, not rendered in a live GitHub browser from this offline audit; markdown link/anchor checks were performed by script.
-5. **Commit state:** documentation changes were initially local during this audit and are now committed together with the post-fix changes in section 10; README/guides distinguish the published v0.1.1 release assets from `main` after v0.1.1.
+5. **Commit state:** documentation changes were initially local during this audit, then committed and published in `v0.1.2` together with the post-fix changes in section 10; README/guides distinguish v0.1.1 historical assets from v0.1.2.
 
 ## 9. Independent Review Verdict
 
@@ -119,9 +119,9 @@ Verified against current code:
 
 Rationale: all relative links, anchors and image paths resolve; commands and architecture match the current source; performance data carries dates, environments, methods and verdicts without exaggeration; FAIL/CONDITIONAL PASS/NO-GO/NOT VERIFIED states are explicit and consistent across README and docs navigation; no historical report was deleted or overwritten; no Rust/Cargo/installer/test/CI files changed. Non-blocking notes in section 8 are documented transparency items (product status, archived history, missing demo media) rather than documentation defects.
 
-## 10. Post-Fix Code Change Addendum (2026-12-28, committed on `main` after v0.1.1)
+## 10. Post-Fix Code Change Addendum (released in v0.1.2, 2026-12-28)
 
-This addendum records a follow-up round that went beyond the documentation-only scope above. The user reported three real-machine issues: minimize animation rarely appeared, maximize animation was added without request, and the animation visibly stuttered. Code, test scripts, installer script and docs were updated and committed on `main`; they are **not** part of the published `v0.1.1` release assets.
+This addendum records a follow-up round that went beyond the documentation-only scope above. The user reported three real-machine issues: minimize animation rarely appeared, maximize animation was added without request, and the animation visibly stuttered. Code, test scripts, installer script and docs were updated, committed, and published in `v0.1.2`; `v0.1.1` release assets remain historical.
 
 ### 10.1 Code and script changes
 
@@ -130,7 +130,7 @@ This addendum records a follow-up round that went beyond the documentation-only 
 - `installer/LumenDock.iss`: `UsePreviousLanguage=no` and localized task/shortcut custom messages so the wizard follows Windows UI language instead of a previously stored choice.
 - `scripts/p1_p2_features_test.py`, `scripts/remediation_regression_test.py`, `scripts/anim_cross_process_test.py`: maximize test now asserts native maximize/un-maximize and animated minimize from a maximized window; budget fault-injection delays/assertions updated to 10/45/70 ms.
 
-### 10.2 Verification results (`main` build after v0.1.1)
+### 10.2 Verification results (v0.1.2 build)
 
 - Static/unit: `cargo fmt --all -- --check` PASS; `cargo clippy --workspace --all-targets -- -D warnings` PASS; `cargo test --workspace` 58 passed / 3 ignored; `cargo build --release --workspace` PASS.
 - Functional suites: `p1_p2_features_test.py` **5/5**, `fallback_controls_test.py` **4/4**, `anim_cross_process_test.py` **18/18**, `remediation_regression_test.py` **12/12** (after updating the fault assertion to read `pre_api_ms`; see rerun evidence under `target/fix_evidence_20261228/remediation_rerun/`).
@@ -142,6 +142,17 @@ This addendum records a follow-up round that went beyond the documentation-only 
 
 - The raised 10/45/70 ms Hook budgets exceed the old P0 ≤ 50 ms hold cap; this is disclosed as a tradeoff/FAIL, not hidden. P1-4 handle budget ≤ 120 remains FAIL (145/165/152).
 - Cold UIA target cache can still make the very first minimize fall back natively if triggered before prewarm (~150–300 ms).
-- Changes are committed on `main`; published v0.1.1 release assets still contain the old maximize animation and old budgets. Real Explorer/display/DPI/soak matrix remains NOT VERIFIED.
+- Changes are committed on `main` and published in v0.1.2; the historical v0.1.1 release assets still contain the old maximize animation and old budgets. Real Explorer/display/DPI/soak matrix remains NOT VERIFIED.
 - Markdown audit after these edits: 68 Markdown files, 0 broken links, 0 bad anchors, 0 duplicate headings, 0 unbalanced fences, all docs indexed from `docs/README.md`.
-- **Verdict: PASS** for documentation accuracy and consistency with the current `main` branch, with the product tradeoffs and unverified items explicitly disclosed above.
+- **Verdict: PASS** for documentation accuracy and consistency with v0.1.2, with the product tradeoffs and unverified items explicitly disclosed above.
+
+## 11. v0.1.2 Release Record (2026-12-28)
+
+- **Tag:** `v0.1.2` on `genie/main` (`https://github.com/SorenLorn/Genie/releases/tag/v0.1.2`).
+- **Code baseline:** `1632d82` (fix + docs refactor) plus the version bump and v0.1.2 doc updates committed immediately before the tag.
+- **Version:** `Cargo.toml` workspace version `0.1.2`; `installer/LumenDock.iss` `AppVersion=0.1.2`.
+- **Installer (local, uploaded to the GitHub Release):** `LumenDock-Setup-0.1.2-x64.exe`, 2,476,343 bytes, SHA256 `51e7123c1dd95e852a6a6f6f63a9e91e9b6edeba143364d055485aa1fc31e871`; checksum file `LumenDock-Setup-0.1.2-x64.exe.sha256`.
+- **Portable zip:** built by `.github/workflows/release.yml` triggered by tag `v0.1.2`; `LumenDock-v0.1.2-windows-x64.zip` + `.sha256` uploaded by CI.
+- **Release assets:** installer + `.sha256` uploaded manually from the local release build; portable zip + `.sha256` from GitHub Actions. All assets target Windows x64 only.
+- **Static checks before tagging:** `cargo fmt --all -- --check` PASS; `cargo clippy --workspace --all-targets -- -D warnings` PASS; `cargo test --workspace` 58 passed / 3 ignored; `cargo build --release --workspace` PASS; `ISCC.exe installer\LumenDock.iss` PASS.
+- **Historical v0.1.1 assets:** retained unchanged on the `v0.1.1` release; they still contain the old maximize animation and 6/18/34 ms budgets. Users should install v0.1.2.

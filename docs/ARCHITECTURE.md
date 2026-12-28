@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the current implementation (`main` after v0.1.1; published v0.1.1 release assets still include the old maximize animation and 6/18/34 ms budgets) and the boundaries that keep window behavior safe. Deeper historical derivations are linked at the end.
+This document describes the current implementation (v0.1.2, 2026-12-28; v0.1.1 release assets still included the old maximize animation and 6/18/34 ms budgets) and the boundaries that keep window behavior safe. Deeper historical derivations are linked at the end.
 
 ## Process and Module Map
 

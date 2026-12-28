@@ -33,7 +33,7 @@ docs/                    Guides + archived phase reports
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace              # 58 passed / 3 ignored on 2026-12-28 main after v0.1.1
+cargo test --workspace              # 58 passed / 3 ignored on v0.1.2 (2026-12-28)
 cargo build --release --workspace
 ```
 
@@ -43,7 +43,7 @@ Installer:
 
 ```powershell
 ISCC.exe installer\LumenDock.iss
-# target\installer\output\LumenDock-Setup-0.1.1-x64.exe
+# target\installer\output\LumenDock-Setup-0.1.2-x64.exe
 ```
 
 CI: `.github/workflows/release.yml` triggers on `v*` tags, verifies `x86_64-pc-windows-msvc`, runs `cargo build --release`, zips the five binaries with `README.md` and `LICENSE`, writes a `.sha256`, and creates a GitHub Release. The Inno Setup installer is currently built and uploaded outside CI.
@@ -87,7 +87,7 @@ All script suites need an interactive desktop. Most use `--root`, `--bin-dir` (d
 Notes:
 
 - The daemon honors `--duration-ms` unless `config.ini` overrides `duration_ms`; tests isolate state by setting `LOCALAPPDATA` or `LUMEN_TEST_DAEMON_SUFFIX`.
-- Host noise (GDI/DWM contention, animated desktop wallpaper, system DPI scaling) can trigger legitimate `capture_over_budget` / `gate_timeout` fallbacks. The current `main` branch uses 10 ms pre-capture / 45 ms capture / 70 ms gate budgets (raised from 6 / 18 / 34 ms on 2026-12-28). Failed attempts are kept separate from clean evidence.
+- Host noise (GDI/DWM contention, animated desktop wallpaper, system DPI scaling) can trigger legitimate `capture_over_budget` / `gate_timeout` fallbacks. v0.1.2 uses 10 ms pre-capture / 45 ms capture / 70 ms gate budgets (raised from 6 / 18 / 34 ms on 2026-12-28). Failed attempts are kept separate from clean evidence.
 - On a 125% DPI host, DPI-unaware test windows are inflated; `LUMEN_TEST_APP_DPI_AWARE=1` keeps the physical test window at 980×680.
 
 ## Working on the Code

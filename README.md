@@ -17,10 +17,10 @@
   <a href="#requirements"><img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?logo=windows&logoColor=white"></a>
   <a href="https://www.rust-lang.org/"><img alt="Rust" src="https://img.shields.io/badge/Rust-2021%20edition-orange?logo=rust&logoColor=white"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-green"></a>
-  <a href="https://github.com/SorenLorn/Genie/releases/tag/v0.1.1"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.1-blue"></a>
+  <a href="https://github.com/SorenLorn/Genie/releases/tag/v0.1.2"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.2-blue"></a>
 </p>
 
-**Repository:** [SorenLorn/Genie](https://github.com/SorenLorn/Genie) · **Latest release:** [v0.1.1](https://github.com/SorenLorn/Genie/releases/tag/v0.1.1) · **Documentation:** [docs/README.md](docs/README.md)
+**Repository:** [SorenLorn/Genie](https://github.com/SorenLorn/Genie) · **Latest release:** [v0.1.2](https://github.com/SorenLorn/Genie/releases/tag/v0.1.2) · **Documentation:** [docs/README.md](docs/README.md)
 
 ---
 
@@ -153,16 +153,16 @@ For a deeper walkthrough see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 Prebuilt binaries are published on GitHub Releases:
 
-- [v0.1.1 Release](https://github.com/SorenLorn/Genie/releases/tag/v0.1.1)
-  - `LumenDock-Setup-0.1.1-x64.exe` — installer (recommended)
-  - `LumenDock-Setup-0.1.1-x64.exe.sha256`
-  - `LumenDock-v0.1.1-windows-x64.zip` — portable binaries + README/LICENSE
-  - `LumenDock-v0.1.1-windows-x64.zip.sha256`
+- [v0.1.2 Release](https://github.com/SorenLorn/Genie/releases/tag/v0.1.2)
+  - `LumenDock-Setup-0.1.2-x64.exe` — installer (recommended)
+  - `LumenDock-Setup-0.1.2-x64.exe.sha256`
+  - `LumenDock-v0.1.2-windows-x64.zip` — portable binaries + README/LICENSE
+  - `LumenDock-v0.1.2-windows-x64.zip.sha256`
 
 ### Installer
 
 1. If an older Lumen Dock is running, right-click its tray icon and choose **Exit Lumen Dock** (an old injected `lumen_hook.dll` can stay loaded in Explorer until Explorer restarts).
-2. Run `LumenDock-Setup-0.1.1-x64.exe`. The wizard selects Simplified Chinese or English from the Windows UI language.
+2. Run `LumenDock-Setup-0.1.2-x64.exe`. The wizard selects Simplified Chinese or English from the Windows UI language.
 3. Optional installer tasks: create a desktop shortcut; start with Windows (writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Lumen Dock` pointing to `lumen-launch.exe`).
 4. Leave "Launch Lumen Dock" checked, or start it later from the Start Menu. `lumen-launch.exe` runs `lumendockd.exe daemon --inject-explorer --auto-inject` without a console window.
 
@@ -224,10 +224,10 @@ The build invokes Windows SDK `rc.exe` from `crates/daemon/build.rs` to embed `a
 ```powershell
 # Requires Inno Setup 6 (https://jrsoftware.org/isdl.php)
 ISCC.exe installer\LumenDock.iss
-# Output: target\installer\output\LumenDock-Setup-0.1.1-x64.exe
+# Output: target\installer\output\LumenDock-Setup-0.1.2-x64.exe
 ```
 
-The GitHub Actions workflow `.github/workflows/release.yml` runs on `v*` tags, builds the release binaries and attaches `LumenDock-<tag>-windows-x64.zip` plus its `.sha256` to the GitHub Release. The Inno Setup installer is built locally and uploaded separately (as done for v0.1.1).
+The GitHub Actions workflow `.github/workflows/release.yml` runs on `v*` tags, builds the release binaries and attaches `LumenDock-<tag>-windows-x64.zip` plus its `.sha256` to the GitHub Release. The Inno Setup installer is built locally and uploaded separately (as done for v0.1.1 and v0.1.2).
 
 ### Running locally and tests
 
@@ -287,11 +287,11 @@ Handle breakdown at final idle: 152 total, including 78 `EtwRegistration` (ETW) 
 
 The formal 10-minute test has **not** been rerun on v0.1.1; the short sample is consistent with the P1-4 FAIL verdict (handles > 120).
 
-### Post-fix validation (2026-12-28, main after v0.1.1 — not in v0.1.1 release assets)
+### v0.1.2 validation (2026-12-28, included in v0.1.2 release assets)
 
 - **Environment:** Windows 11 build 26300, AMD Ryzen 5 4600H (6 cores / 12 threads), 1920×1080 @ 180 Hz, 96 DPI; isolated test daemon (suffix-isolated), test app 1225×850; 8 minimize/restore cycles per case plus a warm cycle.
-- **Method:** `scripts/anim_cross_process_test.py` rig primitives; `HOOKTRACE`/`ANIM`/`RTRACE` from the post-v0.1.1 build; separate `bench_1080p_render_frame` release microbenchmark.
-- **Object:** `target/release` binaries built from `main` after v0.1.1 (not included in the published v0.1.1 release assets).
+- **Method:** `scripts/anim_cross_process_test.py` rig primitives; `HOOKTRACE`/`ANIM`/`RTRACE` from the v0.1.2 build; separate `bench_1080p_render_frame` release microbenchmark.
+- **Object:** `target/release` binaries built for v0.1.2 (also the binaries packaged in the v0.1.2 installer and portable zip).
 
 | Case | Animated | Dropped frames | Minimize `total_hold_ms` range | Steady raster p95 range | Steady frame max | Interval max |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -299,7 +299,7 @@ The formal 10-minute test has **not** been rerun on v0.1.1; the short sample is 
 | Maximized 1920×1032 window (canvas 1920×1065) | 18/18 | 0 | 45.56–82.83 ms | 3.25–5.30 ms | 8.22–8.28 ms | 16.67 ms |
 
 - **1080p raster benchmark** (1920×1065 canvas, 1920×1032 source, 28 tiles, 22 frames, 5 reps): serial p50 6.074 / p95 13.372 / max 14.057 ms; persistent 4-thread band pool p50 3.099 / p95 4.950 / max 5.497 ms.
-- **Disclosed tradeoffs:** the raised 10/45/70 ms budgets exceed the old P0 ≤ 50 ms hold cap; maximized minimize reached 82.83 ms in the final clean run (orig `ShowWindow` 20.29 ms + capture 37.89 ms + gate wait 22.68 ms). A cold UIA target cache can still make the very first minimize fall back natively if invoked before prewarm (~150–300 ms). These results are from `main` after v0.1.1, not from the published v0.1.1 release binaries, and do not change the P1-4 handle-budget FAIL.
+- **Disclosed tradeoffs:** the raised 10/45/70 ms budgets exceed the old P0 ≤ 50 ms hold cap; maximized minimize reached 82.83 ms in the final clean run (orig `ShowWindow` 20.29 ms + capture 37.89 ms + gate wait 22.68 ms). A cold UIA target cache can still make the very first minimize fall back natively if invoked before prewarm (~150–300 ms). These results are from the v0.1.2 build, not from the superseded v0.1.1 release binaries, and do not change the P1-4 handle-budget FAIL.
 
 ### Hook latency and first-frame presentation (2026-12-27)
 
@@ -323,14 +323,14 @@ See [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for the full evidence matrix and 
 
 ## Limitations & Project Status
 
-**Current version:** v0.1.1 (commit `84fdfb7`, 2026-12-28). Tagged and published as a GitHub Release; the Inno Setup installer was built locally and attached to the release. The published v0.1.1 binaries predate the 2026-12-28 bugfixes below (maximize animation removal, 10/45/70 ms budgets, scanline-span/parallel-pool rasterizer, pacing changes); those fixes are committed on `main` after v0.1.1 and are not part of the v0.1.1 release assets (no newer release has been published yet).
+**Current version:** v0.1.2 (2026-12-28). Tagged and published as a GitHub Release; the Inno Setup installer and portable zip are attached to the release. It includes the 2026-12-28 fixes (maximize animation removal, 10/45/70 ms budgets, scanline-span/parallel-pool rasterizer, pacing changes, and installer language detection); v0.1.1 remains available as a historical release asset.
 
 ### Implemented and verified by automated tests
 
 - Minimize / restore animation in process-local Hook paths (maximize / un-maximize stay native); DWM cloak + verified uncloak; first-frame `DwmFlush` confirmation.
 - Cross-process restore/minimize cancellation of in-flight Ghosts, cache invalidation, daemon restart recovery, multi-window isolation, TTL expiry, UIA helper timeout/exit faults, rapid restore and multi-window stability.
 - Tray pause/resume, restart, diagnostics, duration/direction switches, exclusion list, dynamic scenes, config persistence across daemon restarts (v0.1.1).
-- Full regression suites on the 2026-12-28 post-v0.1.1 `main` commits: `p1_p2_features_test.py` 5/5 (maximize/unmaximize native, minimize from maximized animates), `fallback_controls_test.py` 4/4, `remediation_regression_test.py` 12/12 (rerun after updating the fault-injection assertion to the new 45 ms budget), `anim_cross_process_test.py` 18/18. Historical P1/P2 evidence (2026-12-27/28, v0.1.1-era binaries): fault scenarios 5/5, crash recovery 2/2, rapid 210 ops, multi-window 20 scenarios, blank probe 0/3, screen probe 0/14 blank samples.
+- Full regression suites on v0.1.2 (2026-12-28): `p1_p2_features_test.py` 5/5 (maximize/unmaximize native, minimize from maximized animates), `fallback_controls_test.py` 4/4, `remediation_regression_test.py` 12/12 (rerun after updating the fault-injection assertion to the new 45 ms budget), `anim_cross_process_test.py` 18/18. Historical P1/P2 evidence (2026-12-27/28, v0.1.1-era binaries): fault scenarios 5/5, crash recovery 2/2, rapid 210 ops, multi-window 20 scenarios, blank probe 0/3, screen probe 0/14 blank samples.
 
 ### CONDITIONAL PASS
 
@@ -353,13 +353,13 @@ See [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for the full evidence matrix and 
 - Display matrix: 60/120/144 Hz (host tests ran at 180 Hz), 4K, multi-display, high/mixed DPI (125% DPI-unaware windows trigger more `capture_over_budget` fallbacks).
 - Application matrix: UWP / WinUI / Electron, elevated or protected windows.
 - Long-running tests: 8-hour idle soak, 10,000-animation soak, Explorer restart ×20.
-- Formal 10-minute resource test has not been rerun on v0.1.1.
+- Formal 10-minute resource test has not been rerun on v0.1.2.
 
 ### Known limitations
 
 - Taskbar-icon click, `Win+D` / `Win+M`, and external-process minimize/restore remain native by design; maximize / un-maximize are native in all cases.
 - The Hook must be present in the window's owning process; already-running apps need to be re-activated (or Explorer restarted) after installing or updating.
-- Windows API stalls can exceed the old 50 ms soft target: the 2026-12-28 commits after v0.1.1 raise the minimize gate to 70 ms and capture budget to 45 ms (pre-budget 10 ms), and local runs measured minimize `total_hold_ms` up to 82.83 ms including the original `ShowWindow` (20.29 ms) and capture (37.89 ms).
+- Windows API stalls can exceed the old 50 ms soft target: v0.1.2 raises the minimize gate to 70 ms and capture budget to 45 ms (pre-budget 10 ms), and local runs measured minimize `total_hold_ms` up to 82.83 ms including the original `ShowWindow` (20.29 ms) and capture (37.89 ms).
 
 See [docs/README.md](docs/README.md) for all reports and [docs/DOCUMENTATION_FINAL_REVIEW.md](docs/DOCUMENTATION_FINAL_REVIEW.md) for the documentation audit.
 
