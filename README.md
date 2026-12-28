@@ -55,8 +55,10 @@
 - **隔离的 UIA 任务栏定位**：`lumen-uia-helper.exe` 一次性进程 + 裸管道 LDUH v1 帧协议，AppId → 标题 → 进程 stem 三层唯一性匹配，失败安全（`Ambiguous` / `Unresolved` 不产生 `target_x`）。
 - **资源预算控制**：空闲稳态句柄、线程、Private Bytes、Private Working Set、CPU 均满足 P0 预算（见[性能与资源](#性能与资源)）。
 - **安全与回收**：每请求独立 Job Object（`KILL_ON_JOB_CLOSE` + `ActiveProcessLimit=1`）、2s 硬超时、PID + 创建时间身份校验、失败回滚与 cloak 恢复。
-- **系统托盘图标**：以嵌入的 `genie.ico` 显示系统托盘图标，右键菜单按系统 UI 语言显示「退出 Lumen Dock」/「Exit Lumen Dock」；Explorer 重启（`TaskbarCreated`）后自动恢复。安装器、快捷方式与开机自启通过无控制台的 `lumen-launch.exe` 在后台启动（`daemon --inject-explorer --auto-inject`），不弹出命令行窗口。
+- **系统托盘与完整设置**：右键菜单按系统 UI 语言提供「启用动画」「重启动态交互」「动画设置」（最小化/恢复/最大化还原动画开关、200/300/350/500/700ms 时长、排除当前应用、清空排除列表）、「动态场景」（全屏应用、节电模式、远程桌面、开始菜单/搜索/任务视图、最大化窗口时自动暂停）、「诊断日志」「开机自启」「提示和技巧」「关于 / 状态」「退出 Lumen Dock」。Explorer 重启（`TaskbarCreated`）后自动恢复托盘图标并重新注入 Hook。安装器、快捷方式与开机自启通过无控制台的 `lumen-launch.exe` 在后台启动（`daemon --inject-explorer --auto-inject`），不弹出命令行窗口。
+- **轻量级兜底与配置**：托盘开关通过共享控制块（`Local\\LumenDockControl`，约 1KB，含暂停/方向/诊断/自动暂停标志与 UTF-16 排除列表）通知已注入 Hook，暂停时 Hook 直接走原生窗口操作（无 gate 等待）；设置持久化在 `%LOCALAPPDATA%\\Lumen Dock\\config.ini`，诊断日志写入同目录 `trace.log`。重启动态交互会取消在途动画、清空快照/UIA 缓存并重新注入 Explorer/前台应用；任何异常仍保证原生最小化/恢复不失效。
 - **自动注入应用**：`--auto-inject` 通过前台窗口事件（`SetWinEventHook`）自动将 `lumen_hook.dll` 注入到前台应用进程并预热 UIA 目标缓存，普通窗口最小化/恢复也能自动播放 Genie 动画。
+- **最大化 / 还原缩放动画**：拦截进程内 `SW_MAXIMIZE` / `SC_MAXIMIZE` 与最大化窗口的 `SW_RESTORE`，以 DWM cloak 隐藏真实窗口，CPU 光栅 Ghost 从旧矩形缩放到新矩形后 uncloak；跨进程调用仍原生降级以保证 Explorer 稳定。
 
 ## 系统架构
 
@@ -138,7 +140,7 @@ cargo build --release --workspace
 ```powershell
 # 需要安装 Inno Setup 6（https://jrsoftware.org/isdl.php）
 ISCC.exe installer\LumenDock.iss
-# 输出：target\installer\output\LumenDock-Setup-0.1.0-x64.exe
+# 输出：target\installer\output\LumenDock-Setup-0.1.1-x64.exe
 ```
 
 安装程序默认按当前用户安装（无需管理员），可选所有用户、桌面快捷方式与开机自启；快捷方式、安装后启动与开机自启均通过 `lumen-launch.exe` 在后台启动守护进程（不弹出控制台窗口，仅显示托盘图标），并包含 `Lumen Test App` 快捷方式与卸载程序。安装向导支持简体中文 / English，自动识别系统 UI 语言（中文系统默认简体中文，其他默认 English）。
@@ -177,7 +179,7 @@ daemon       [--inject-explorer] [--inject-pid <pid>]... [--auto-inject] [--hook
 
 `lumen-uia-helper.exe` 通常由守护进程通过管道调度：无参数时进入协议模式，读取一个 56 字节请求、输出一个 136 字节响应后退出；也提供 `uia-test` 手动诊断子命令。
 
-守护进程启动后会在系统托盘显示 Genie 图标（悬停提示 `Lumen Dock`）；右键可选择「退出 Lumen Dock」，`WM_CLOSE` 或进程退出时会移除托盘图标。
+守护进程启动后会在系统托盘显示 Genie 图标（悬停提示 `Lumen Dock`）；右键菜单提供启用/暂停动画、重启动态交互、动画设置、动态场景自动暂停、诊断日志、开机自启、提示和技巧、关于/状态与退出。`WM_CLOSE` 或进程退出时会移除托盘图标。
 
 动画 Hook 必须注入到**目标窗口所在的进程**（标题栏/任务栏的最小化、恢复调用发生在应用进程内）。`--auto-inject` 会在前台窗口切换时自动注入该窗口所属进程并预热 UIA 目标缓存，因此普通应用（Edge、记事本等）在窗口激活后最小化/恢复即可播放动画；首次激活后约 150–300ms 内完成 UIA 解析与缓存预热。不带 `--auto-inject` 时仅注入显式指定的 `--inject-pid` / Explorer（测试脚本使用）。
 

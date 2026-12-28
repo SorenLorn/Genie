@@ -25,16 +25,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "lumen-capture"
+version = "0.1.1"
+dependencies = [
+ "lumen-protocol",
+ "windows-sys",
+]
+
+[[package]]
 name = "lumen-geometry"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lumen-protocol",
 ]
 
 [[package]]
 name = "lumen-hook"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "lumen-capture",
  "lumen-protocol",
  "minhook",
  "windows-sys",
@@ -42,23 +51,24 @@ dependencies = [
 
 [[package]]
 name = "lumen-launch"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "lumen-protocol"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "lumen-test-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "lumendockd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "lumen-capture",
  "lumen-geometry",
  "lumen-protocol",
  "uia-helper-protocol",
@@ -158,7 +168,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "uia-helper"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lumen-protocol",
  "uia-helper-protocol",
@@ -168,7 +178,7 @@ dependencies = [
 
 [[package]]
 name = "uia-helper-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lumen-protocol",
 ]

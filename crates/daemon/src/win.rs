@@ -271,15 +271,29 @@ pub fn set_transitions_disabled(hwnd: HWND, disable: bool) -> bool {
 
 pub fn set_cloak(hwnd: HWND, cloak: bool) -> bool {
     let v: i32 = if cloak { 1 } else { 0 };
-    let hr = unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_CLOAK as u32,
-            &v as *const i32 as *const core::ffi::c_void,
-            std::mem::size_of::<i32>() as u32,
-        )
-    };
-    hr == 0
+    let want = if cloak { 1u32 } else { 0u32 };
+    if hwnd.is_null() {
+        return false;
+    }
+    for _ in 0..3 {
+        let hr = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAK as u32,
+                &v as *const i32 as *const core::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            )
+        };
+        if hr == 0
+            && get_cloaked(hwnd)
+                .map(|readback| (readback & 1) == want)
+                .unwrap_or(false)
+        {
+            return true;
+        }
+        std::thread::yield_now();
+    }
+    false
 }
 
 pub fn get_cloaked(hwnd: HWND) -> Option<u32> {

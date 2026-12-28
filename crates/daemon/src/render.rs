@@ -3,8 +3,11 @@
 #![allow(dead_code)]
 
 use crate::win;
-use lumen_geometry::{warp_grid, GeometryF, PointF};
+#[cfg(test)]
+use lumen_geometry::warp_grid;
+use lumen_geometry::{lamp_p_max, warp_grid_into, GeometryF, PointF};
 use lumen_protocol::RectI32;
+use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{CloseHandle, COLORREF, HANDLE, HWND, POINT, SIZE};
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::Graphics::Gdi::{
@@ -13,34 +16,31 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::Threading::{
-    CreateWaitableTimerExW, SetEvent, SetWaitableTimer, WaitForSingleObject,
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+    CreateWaitableTimerExW, SetEvent, SetWaitableTimer, WaitForMultipleObjects,
+    WaitForSingleObject, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, ShowWindow, UpdateLayeredWindow, SW_SHOWNOACTIVATE, ULW_ALPHA,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DestroyWindow, UpdateLayeredWindow, ULW_ALPHA, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 #[derive(Clone, Debug)]
-pub struct FrameSource {
+pub struct FrameSource<'a> {
     pub width: u32,
     pub height: u32,
     pub stride: u32,
-    pub pixels: Vec<u8>,
+    pub pixels: &'a [u8],
     pub rect: RectI32,
 }
 
-impl FrameSource {
-    /// Consumes a restore-path captured snapshot, transferring ownership of its pixel buffer
-    /// without cloning or reallocating it (P2-C-CPU-2). The `Snapshot` is owned exclusively by
-    /// the single daemon worker thread on the restore path, so moving `pixels` is safe and
-    /// avoids a full-window allocation + memcpy; all snapshot metadata is copied by value.
-    pub fn from_snapshot(snap: crate::capture::Snapshot) -> Self {
+impl<'a> FrameSource<'a> {
+    /// Borrows a restore-path captured snapshot without cloning or moving its pixel buffer.
+    pub fn from_snapshot(snap: &'a crate::capture::Snapshot) -> Self {
         Self {
             width: snap.width,
             height: snap.height,
             stride: snap.stride,
-            pixels: snap.pixels,
+            pixels: &snap.pixels,
             rect: snap.rect,
         }
     }
@@ -50,16 +50,29 @@ pub struct RenderOptions {
     pub hwnd: HWND,
     pub target_rect: RectI32,
     pub is_restore: bool,
+    pub is_zoom: bool,
+    pub cloaked_teardown: bool,
+    pub dir_name: &'static str,
     pub we_cloaked: bool,
     pub duration_ms: f64,
     pub tile_count: usize,
     pub dpi_scale: f32,
     pub monitor_union: RectI32,
     pub restore_transitions: bool,
+    pub seq: u32,
+    pub source_pid: u32,
+    pub target_pid: u32,
+    pub target_create_time: u64,
+    pub window_generation: u32,
     pub first_frame_event: Option<HANDLE>,
     pub done_event: Option<HANDLE>,
     pub uncloak_event: Option<HANDLE>,
     pub uncloaked_event: Option<HANDLE>,
+    pub uncloak_failed_event: Option<HANDLE>,
+    pub cancel_event: Option<HANDLE>,
+    /// Minimize only: signaled by the Hook once shared-memory snapshot pixels are fully written.
+    /// The Ghost/GDI/canvas are created before waiting so setup overlaps PrintWindow.
+    pub capture_ready_event: Option<HANDLE>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -107,6 +120,14 @@ pub struct RenderMetrics {
     pub steady_interval_ms_p50: f64,
     pub steady_interval_ms_p95: f64,
     pub steady_interval_ms_max: f64,
+    pub cancelled: bool,
+    /// True only after the first frame was shown and DWM composition was confirmed
+    /// (`DwmFlush == S_OK`), before `first_frame_event` is signaled.
+    pub first_frame_presented: bool,
+    /// A first-frame presentation confirmation failure (not cancel).
+    pub presentation_failed: bool,
+    /// Restore teardown could not verify an uncloak ack (diagnostic only; Hook decides state).
+    pub uncloak_failed: bool,
 }
 
 fn smoothstep(p: f32) -> f32 {
@@ -205,6 +226,162 @@ impl HiResTimer {
             WaitForSingleObject(self.0, 100);
         }
     }
+    /// Sleeps for `ms` while watching `cancel`; returns true when cancelled.
+    fn wait_ms_or_cancel(&self, ms: f64, cancel: Option<HANDLE>) -> bool {
+        if ms <= 0.05 {
+            std::thread::yield_now();
+            return is_cancel_signaled(cancel);
+        }
+        let due: i64 = -((ms * 10_000.0).round() as i64).max(1);
+        unsafe {
+            if SetWaitableTimer(self.0, &due, 0, None, std::ptr::null(), 0) == 0 {
+                // Fallback: never hot-spin if the waitable timer could not be armed.
+                let sleep_ms = ms.clamp(0.05, 1.0);
+                std::thread::sleep(std::time::Duration::from_secs_f64(sleep_ms / 1000.0));
+                return is_cancel_signaled(cancel);
+            }
+            if let Some(c) = cancel {
+                let handles = [self.0, c];
+                let r = WaitForMultipleObjects(2, handles.as_ptr(), 0, 100);
+                r == 1
+            } else {
+                let _ = WaitForSingleObject(self.0, 100);
+                false
+            }
+        }
+    }
+}
+
+fn is_cancel_signaled(cancel: Option<HANDLE>) -> bool {
+    cancel.is_some_and(|c| unsafe { WaitForSingleObject(c, 0) == 0 })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptureWaitResult {
+    Ready,
+    Aborted,
+    Timeout,
+}
+
+/// Bounded wait for the Hook's snapshot capture to finish (or be cancelled). Uses a
+/// high-resolution waitable timer; if it cannot be created the daemon still performs a
+/// bounded WaitForMultipleObjects (the Hook's own capture budget cancels within 18 ms).
+unsafe fn wait_for_capture_ready(opts: &RenderOptions, timeout_ms: u32) -> CaptureWaitResult {
+    let Some(ready) = opts.capture_ready_event else {
+        return CaptureWaitResult::Aborted;
+    };
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const TIMER_MODIFY_STATE: u32 = 0x0002;
+    let mut handles: Vec<HANDLE> = Vec::with_capacity(4);
+    handles.push(ready);
+    let cancel_idx = opts.cancel_event.map(|c| {
+        handles.push(c);
+        (handles.len() - 1) as u32
+    });
+    let done_idx = opts.done_event.map(|d| {
+        handles.push(d);
+        (handles.len() - 1) as u32
+    });
+    let timer = CreateWaitableTimerExW(
+        std::ptr::null(),
+        std::ptr::null(),
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        TIMER_MODIFY_STATE | SYNCHRONIZE,
+    );
+    let mut timer_armed = false;
+    if !timer.is_null() {
+        let due: i64 = -((timeout_ms.max(1) as i64) * 10_000);
+        if SetWaitableTimer(timer, &due, 0, None, std::ptr::null(), 0) != 0 {
+            handles.push(timer);
+            timer_armed = true;
+        } else {
+            CloseHandle(timer);
+        }
+    }
+    let r = WaitForMultipleObjects(
+        handles.len() as u32,
+        handles.as_ptr(),
+        0,
+        timeout_ms.saturating_add(2),
+    );
+    if timer_armed {
+        CloseHandle(timer);
+    }
+    if r == 0 || WaitForSingleObject(ready, 0) == 0 {
+        CaptureWaitResult::Ready
+    } else if cancel_idx == Some(r)
+        || done_idx == Some(r)
+        || is_cancel_signaled(opts.cancel_event)
+        || opts
+            .done_event
+            .is_some_and(|d| WaitForSingleObject(d, 0) == 0)
+    {
+        CaptureWaitResult::Aborted
+    } else {
+        CaptureWaitResult::Timeout
+    }
+}
+
+/// Waits until `due_qpc` (absolute QPC ticks) or cancellation; returns true if cancelled.
+fn wait_until_qpc(
+    due_qpc: i64,
+    freq: i64,
+    timer: &Option<HiResTimer>,
+    cancel: Option<HANDLE>,
+) -> bool {
+    loop {
+        if is_cancel_signaled(cancel) {
+            return true;
+        }
+        let now = qpc_now();
+        let remain = due_qpc - now;
+        if remain <= 0 {
+            return false;
+        }
+        if let Some(t) = timer {
+            let remain_ms = remain as f64 * 1000.0 / freq as f64;
+            if t.wait_ms_or_cancel(remain_ms, cancel) {
+                return true;
+            }
+        } else {
+            let ms = (remain as f64 * 1000.0 / freq as f64).clamp(0.05, 1.0);
+            std::thread::sleep(std::time::Duration::from_secs_f64(ms / 1000.0));
+        }
+    }
+}
+
+/// Chooses an integer multiple of the display refresh period whose frame rate stays in the
+/// 45..=80 Hz comfort band (highest rate wins), matching Windhawk macOS Genie's 2x-refresh
+/// pacing concept but generalized to refresh rates that do not divide by 2 cleanly (e.g.,
+/// 60Hz -> 60fps, 120Hz -> 60fps, 144Hz -> 72fps, 165Hz -> 55fps). Every frame target is an
+/// integer number of vblank periods, eliminating the 60Hz-on-144Hz 2/3-vsync beat judder.
+fn target_refresh_multiple(hz: f64) -> u32 {
+    if hz <= 80.0 {
+        return 1;
+    }
+    let mut best: Option<(u32, f64)> = None;
+    for k in 1..=15u32 {
+        let rate = hz / k as f64;
+        if (45.0..=80.0).contains(&rate) && best.is_none_or(|(_, br)| rate > br) {
+            best = Some((k, rate));
+        }
+    }
+    if let Some((k, _)) = best {
+        k
+    } else {
+        ((hz / 60.0).round().max(1.0)) as u32
+    }
+}
+
+fn fault_enabled(tag: &str) -> bool {
+    std::env::var("LUMEN_TEST_FAULT")
+        .map(|v| v.split(',').any(|s| s.trim() == tag))
+        .unwrap_or(false)
+}
+
+fn fault_ghost_create() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| fault_enabled("ghost_create_fail"))
 }
 impl Drop for HiResTimer {
     fn drop(&mut self) {
@@ -326,6 +503,38 @@ fn raster_tri(
         && (dst.as_ptr() as usize).is_multiple_of(4);
     let mut drew = false;
     if aligned_u32 {
+        #[cfg(target_arch = "x86_64")]
+        if has_avx2() && x1 - x0 + 1 >= 8 {
+            // SAFETY: aligned_u32 and bounds were validated above; AVX2 detected at runtime.
+            return unsafe {
+                raster_tri_avx2(
+                    src.as_ptr(),
+                    dst.as_mut_ptr(),
+                    sw,
+                    sh,
+                    stride,
+                    cw,
+                    ch,
+                    p0,
+                    p1,
+                    p2,
+                    uv0,
+                    uv1,
+                    uv2,
+                    dx0,
+                    dy0,
+                    dx1,
+                    dy1,
+                    dx2,
+                    dy2,
+                    inv_area,
+                    x0,
+                    x1,
+                    y0,
+                    y1,
+                )
+            };
+        }
         let src_ptr = src.as_ptr();
         let dst_ptr = dst.as_mut_ptr();
         for y in y0..=y1 {
@@ -380,6 +589,151 @@ fn raster_tri(
                     drew = true;
                 }
             }
+        }
+    }
+    drew
+}
+
+#[cfg(target_arch = "x86_64")]
+fn has_avx2() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| std::arch::is_x86_feature_detected!("avx2"))
+}
+
+/// AVX2 8-pixel-wide barycentric test matching the scalar operation order lane-for-lane so
+/// output pixels stay byte-identical to the reference rasterizer (verified by oracle tests).
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+unsafe fn raster_tri_avx2(
+    src_ptr: *const u8,
+    dst_ptr: *mut u8,
+    sw: i32,
+    sh: i32,
+    stride: usize,
+    cw: i32,
+    ch: i32,
+    p0: (f32, f32),
+    p1: (f32, f32),
+    p2: (f32, f32),
+    uv0: (f32, f32),
+    uv1: (f32, f32),
+    uv2: (f32, f32),
+    dx0: f32,
+    dy0: f32,
+    dx1: f32,
+    dy1: f32,
+    dx2: f32,
+    dy2: f32,
+    inv_area: f32,
+    x0: i32,
+    x1: i32,
+    y0: i32,
+    y1: i32,
+) -> bool {
+    use std::arch::x86_64::*;
+    let _ = ch;
+    let p0x = _mm256_set1_ps(p0.0);
+    let p1x = _mm256_set1_ps(p1.0);
+    let p2x = _mm256_set1_ps(p2.0);
+    let dy0v = _mm256_set1_ps(dy0);
+    let dy1v = _mm256_set1_ps(dy1);
+    let dy2v = _mm256_set1_ps(dy2);
+    let inv = _mm256_set1_ps(inv_area);
+    let eps = _mm256_set1_ps(-0.0001_f32);
+    let half = _mm256_set1_ps(0.5);
+    let zero_i = _mm256_setzero_si256();
+    let max_sx = _mm256_set1_epi32(sw - 1);
+    let max_sy = _mm256_set1_epi32(sh - 1);
+    let offs = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    let uv0x = _mm256_set1_ps(uv0.0);
+    let uv0y = _mm256_set1_ps(uv0.1);
+    let uv1x = _mm256_set1_ps(uv1.0);
+    let uv1y = _mm256_set1_ps(uv1.1);
+    let uv2x = _mm256_set1_ps(uv2.0);
+    let uv2y = _mm256_set1_ps(uv2.1);
+    let mut drew = false;
+    for y in y0..=y1 {
+        let py = y as f32 + 0.5;
+        let row0 = (py - p1.1) * dx0;
+        let row1 = (py - p2.1) * dx1;
+        let row2 = (py - p0.1) * dx2;
+        let row0v = _mm256_set1_ps(row0);
+        let row1v = _mm256_set1_ps(row1);
+        let row2v = _mm256_set1_ps(row2);
+        let row = (y as usize) * (cw as usize) * 4;
+        let mut x = x0;
+        while x + 7 <= x1 {
+            let xi = _mm256_add_epi32(_mm256_set1_epi32(x), offs);
+            let px = _mm256_add_ps(_mm256_cvtepi32_ps(xi), half);
+            let w0 = _mm256_mul_ps(
+                _mm256_sub_ps(_mm256_mul_ps(_mm256_sub_ps(px, p1x), dy0v), row0v),
+                inv,
+            );
+            let w1 = _mm256_mul_ps(
+                _mm256_sub_ps(_mm256_mul_ps(_mm256_sub_ps(px, p2x), dy1v), row1v),
+                inv,
+            );
+            let w2 = _mm256_mul_ps(
+                _mm256_sub_ps(_mm256_mul_ps(_mm256_sub_ps(px, p0x), dy2v), row2v),
+                inv,
+            );
+            let inside = _mm256_and_ps(
+                _mm256_and_ps(
+                    _mm256_cmp_ps::<_CMP_GE_OQ>(w0, eps),
+                    _mm256_cmp_ps::<_CMP_GE_OQ>(w1, eps),
+                ),
+                _mm256_cmp_ps::<_CMP_GE_OQ>(w2, eps),
+            );
+            let mut mask = _mm256_movemask_ps(inside) as u32;
+            if mask != 0 {
+                let u = _mm256_add_ps(
+                    _mm256_add_ps(_mm256_mul_ps(w0, uv0x), _mm256_mul_ps(w1, uv1x)),
+                    _mm256_mul_ps(w2, uv2x),
+                );
+                let v = _mm256_add_ps(
+                    _mm256_add_ps(_mm256_mul_ps(w0, uv0y), _mm256_mul_ps(w1, uv1y)),
+                    _mm256_mul_ps(w2, uv2y),
+                );
+                let sx = _mm256_min_epi32(
+                    _mm256_max_epi32(_mm256_cvttps_epi32(_mm256_floor_ps(u)), zero_i),
+                    max_sx,
+                );
+                let sy = _mm256_min_epi32(
+                    _mm256_max_epi32(_mm256_cvttps_epi32(_mm256_floor_ps(v)), zero_i),
+                    max_sy,
+                );
+                let mut sxa = [0i32; 8];
+                let mut sya = [0i32; 8];
+                _mm256_storeu_si256(sxa.as_mut_ptr() as *mut __m256i, sx);
+                _mm256_storeu_si256(sya.as_mut_ptr() as *mut __m256i, sy);
+                while mask != 0 {
+                    let lane = mask.trailing_zeros() as usize;
+                    let si = sya[lane] as usize * stride + sxa[lane] as usize * 4;
+                    let di = row + (x as usize + lane) * 4;
+                    copy_pixel_u32(src_ptr.add(si), dst_ptr.add(di));
+                    mask &= mask - 1;
+                }
+                drew = true;
+            }
+            x += 8;
+        }
+        while x <= x1 {
+            let px = x as f32 + 0.5;
+            let w0 = ((px - p1.0) * dy0 - row0) * inv_area;
+            let w1 = ((px - p2.0) * dy1 - row1) * inv_area;
+            let w2 = ((px - p0.0) * dy2 - row2) * inv_area;
+            if w0 >= -0.0001 && w1 >= -0.0001 && w2 >= -0.0001 {
+                let u = w0 * uv0.0 + w1 * uv1.0 + w2 * uv2.0;
+                let v = w0 * uv0.1 + w1 * uv1.1 + w2 * uv2.1;
+                let sx = (u.floor() as i32).clamp(0, sw - 1);
+                let sy = (v.floor() as i32).clamp(0, sh - 1);
+                let si = sy as usize * stride + sx as usize * 4;
+                let di = row + x as usize * 4;
+                copy_pixel_u32(src_ptr.add(si), dst_ptr.add(di));
+                drew = true;
+            }
+            x += 1;
         }
     }
     drew
@@ -532,11 +886,144 @@ fn render_frame(
     (any, cur_bbox)
 }
 
-/// Runs one ghost animation (minimize: p 0->1, restore: p 1->0).
-/// Performs DWM transitions/cloak restoration in teardown for consistency.
-pub fn render_genie(source: &FrameSource, opts: &RenderOptions) -> Result<RenderMetrics, String> {
+/// First minimize frame (`p == 0`) is an exact identity copy of the source snapshot placed at
+/// the window rect inside the canvas. Copy rows directly instead of running 2*tiles^2 triangles;
+/// this removes ~6ms from the first-frame latency that the Hook gate waits on.
+#[allow(clippy::too_many_arguments)]
+fn render_identity_frame(
+    src: &[u8],
+    sw: i32,
+    sh: i32,
+    stride: usize,
+    dst: &mut [u8],
+    cw: i32,
+    ch: i32,
+    src_left: i32,
+    src_top: i32,
+    canvas_left: i32,
+    canvas_top: i32,
+) -> (bool, Option<BBox>) {
+    dst.fill(0);
+    if sw <= 0 || sh <= 0 || cw <= 0 || ch <= 0 {
+        return (false, None);
+    }
+    let dx0 = src_left - canvas_left;
+    let dy0 = src_top - canvas_top;
+    let sx0 = (-dx0).max(0);
+    let sy0 = (-dy0).max(0);
+    let sx1 = sw.min(cw - dx0);
+    let sy1 = sh.min(ch - dy0);
+    if sx0 >= sx1 || sy0 >= sy1 {
+        return (false, None);
+    }
+    let len = (sx1 - sx0) as usize * 4;
+    let dst_stride = cw as usize * 4;
+    let dst_x = (sx0 + dx0) as usize * 4;
+    for sy in sy0..sy1 {
+        let dy = sy + dy0;
+        let src_off = sy as usize * stride + sx0 as usize * 4;
+        let dst_off = dy as usize * dst_stride + dst_x;
+        dst[dst_off..dst_off + len].copy_from_slice(&src[src_off..src_off + len]);
+    }
+    let bbox = (sx0 + dx0, sy0 + dy0, sx1 - 1 + dx0, sy1 - 1 + dy0);
+    (true, Some(bbox))
+}
+
+/// Signals the owning Hook to uncloak and waits boundedly for a verified ack or explicit
+/// failure. Never treats a timeout as success.
+unsafe fn signal_uncloak_and_wait(opts: &RenderOptions) -> bool {
+    let Some(ev) = opts.uncloak_event else {
+        return false;
+    };
+    SetEvent(ev);
+    let mut handles: Vec<HANDLE> = Vec::with_capacity(2);
+    let ack_idx = if let Some(a) = opts.uncloaked_event {
+        if !a.is_null() {
+            handles.push(a);
+            Some(0u32)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(f) = opts.uncloak_failed_event {
+        if !f.is_null() {
+            handles.push(f);
+        }
+    }
+    if handles.is_empty() || ack_idx.is_none() {
+        return false;
+    }
+    let r = WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, 300);
+    ack_idx == Some(r)
+}
+
+/// Minimal teardown when the animation is canceled/fails before the render loop obtains
+/// full canvas resources: still honors restore uncloak handshake, destroys any created
+/// Ghost, resets transitions and signals done so the Hook gate/cleanup never deadlocks.
+unsafe fn finish_without_ghost(opts: &RenderOptions, metrics: &mut RenderMetrics, ghost: HWND) {
+    if opts.cloaked_teardown && opts.we_cloaked {
+        let ok = signal_uncloak_and_wait(opts);
+        if !ok {
+            metrics.uncloak_failed = true;
+            eprintln!(
+                "[render] uncloak failed/timeout before render seq={} hwnd=0x{:X}",
+                opts.seq, opts.hwnd as usize
+            );
+        }
+    }
+    if !ghost.is_null() {
+        // Keep the ghost registered until DestroyWindow completes so a concurrent cancel
+        // request cannot ack before the window is actually gone.
+        DestroyWindow(ghost);
+        crate::daemon::clear_active_ghost(opts.seq, ghost);
+    }
+    if opts.restore_transitions {
+        win::set_transitions_disabled(opts.hwnd, false);
+    }
+    if let Some(ev) = opts.done_event {
+        SetEvent(ev);
+    }
+}
+
+/// Runs one ghost animation (minimize: p 0->p_max, restore: p_max->0) with:
+/// - endpoint inset `p_max` keeping a visible ~4px symmetric bar at the taskbar icon edge
+///   (no degenerate first/last frame, no hidden-then-flash transition);
+/// - absolute QPC frame targets aligned to an integer multiple of the display refresh period;
+/// - early rendering + a commit window inside the refresh period immediately before the
+///   target vblank (no per-frame DwmFlush serialization; only first/last frame sync);
+/// - cooperative cancel event and a teardown that always restores cloak/transitions/resources.
+pub fn render_genie(
+    source: &FrameSource<'_>,
+    opts: &RenderOptions,
+) -> Result<RenderMetrics, String> {
     let freq = qpc_freq();
+    let freq_f = freq as f64;
     let t_setup0 = qpc_now();
+    let tracing = crate::daemon::trace_enabled();
+    let tr_entry = if tracing { t_setup0 } else { 0 };
+    let (active_guard, start_cancelled) = unsafe {
+        crate::daemon::begin_active_render(
+            opts.seq,
+            opts.hwnd as usize as u64,
+            opts.target_pid,
+            opts.target_create_time,
+            opts.window_generation,
+            opts.cancel_event,
+        )
+    };
+    if start_cancelled || is_cancel_signaled(opts.cancel_event) {
+        let mut metrics = RenderMetrics {
+            cancelled: true,
+            ..Default::default()
+        };
+        unsafe {
+            finish_without_ghost(opts, &mut metrics, std::ptr::null_mut());
+        }
+        drop(active_guard);
+        return Ok(metrics);
+    }
     let canvas = compute_canvas(source.rect, opts.target_rect, opts.monitor_union)
         .ok_or_else(|| "compute_canvas failed".to_string())?;
     let cw = canvas.width();
@@ -545,10 +1032,12 @@ pub fn render_genie(source: &FrameSource, opts: &RenderOptions) -> Result<Render
     let sw = source.width as i32;
     let sh = source.height as i32;
     let stride = source.stride as usize;
-    if sw <= 0 || sh <= 0 || source.pixels.len() < stride * (sh as usize) {
+    if sw <= 0 || sh <= 0 || source.pixels.len() < stride.saturating_mul(sh as usize) {
         return Err("invalid source snapshot".into());
     }
-
+    if fault_ghost_create() {
+        return Err("injected ghost_create_fail".into());
+    }
     let mut metrics = RenderMetrics {
         canvas_left: canvas.left,
         canvas_top: canvas.top,
@@ -579,6 +1068,18 @@ pub fn render_genie(source: &FrameSource, opts: &RenderOptions) -> Result<Render
             "CreateWindowExW ghost failed: {}",
             std::io::Error::last_os_error()
         ));
+    }
+    let tr_ghost = if tracing { qpc_now() } else { 0 };
+    if !crate::daemon::set_active_ghost(opts.seq, ghost) {
+        let mut m = metrics;
+        m.cancelled = true;
+        unsafe {
+            DestroyWindow(ghost);
+            crate::daemon::clear_active_ghost(opts.seq, ghost);
+            finish_without_ghost(opts, &mut m, std::ptr::null_mut());
+        }
+        drop(active_guard);
+        return Ok(m);
     }
 
     let screen_dc = unsafe { GetDC(std::ptr::null_mut()) };
@@ -620,6 +1121,7 @@ pub fn render_genie(source: &FrameSource, opts: &RenderOptions) -> Result<Render
         }
         unsafe {
             DestroyWindow(ghost);
+            crate::daemon::clear_active_ghost(opts.seq, ghost);
         }
         return Err("failed to create GDI canvas".into());
     }
@@ -628,90 +1130,179 @@ pub fn render_genie(source: &FrameSource, opts: &RenderOptions) -> Result<Render
         std::slice::from_raw_parts_mut(bits as *mut u8, (cw as usize) * (ch as usize) * 4)
     };
 
-    metrics.setup_ms = ms_since(t_setup0, freq);
+    // Minimize: the Hook posts the prepare event before PrintWindow, so Ghost creation and
+    // GDI setup above overlapped capture. Wait (bounded) for the fully written snapshot before
+    // reading pixels or presenting anything; a cancel/timeout releases everything and never shows
+    // a Ghost.
+    if !opts.is_restore && !opts.is_zoom {
+        let cap_wait = unsafe { wait_for_capture_ready(opts, 40) };
+        if cap_wait != CaptureWaitResult::Ready {
+            let cancelled =
+                cap_wait == CaptureWaitResult::Aborted || is_cancel_signaled(opts.cancel_event);
+            unsafe {
+                SelectObject(mem_dc, old_obj);
+                DeleteObject(dib as _);
+                DeleteDC(mem_dc);
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+            }
+            if cancelled {
+                metrics.cancelled = true;
+                unsafe {
+                    finish_without_ghost(opts, &mut metrics, ghost);
+                }
+                drop(active_guard);
+                return Ok(metrics);
+            }
+            unsafe {
+                DestroyWindow(ghost);
+                crate::daemon::clear_active_ghost(opts.seq, ghost);
+                if opts.restore_transitions {
+                    win::set_transitions_disabled(opts.hwnd, false);
+                }
+                if let Some(ev) = opts.done_event {
+                    SetEvent(ev);
+                }
+            }
+            drop(active_guard);
+            return Err(format!(
+                "capture_ready wait failed seq={} res={:?}",
+                opts.seq, cap_wait
+            ));
+        }
+    }
 
-    let refresh_hz = win::composition_refresh_hz().min(60.0);
-    let frame_interval_ms = 1000.0 / refresh_hz.max(30.0);
-    let timer = HiResTimer::new();
+    metrics.setup_ms = ms_since(t_setup0, freq);
+    let tr_setup = if tracing { qpc_now() } else { 0 };
+
+    let refresh_hz = win::composition_refresh_hz().clamp(30.0, 480.0);
+    let period_ms = 1000.0 / refresh_hz;
+    let refresh_k = target_refresh_multiple(refresh_hz);
+    let interval_ms = period_ms * refresh_k as f64;
+    let interval_ticks = (interval_ms * freq_f / 1000.0).round() as i64;
+    let period_ticks = period_ms * freq_f / 1000.0;
+    let period_ticks_i = period_ticks.round().max(1.0) as i64;
+    let lead_ticks = (1.8 * freq_f / 1000.0).round() as i64;
+    let phase_ticks = (0.35 * freq_f / 1000.0).round() as i64;
     let duration = opts.duration_ms.max(50.0);
-    let start = qpc_now();
-    let mut last_frame_start = start;
-    let mut first_frame_at: Option<f64> = None;
-    let mut render_times: Vec<f64> = Vec::new();
-    let mut intervals: Vec<f64> = Vec::new();
-    // C1-A steady-state samples: preallocated (no per-frame allocation) and kept separate from
-    // degenerate frames / the first presented frame so they cannot pollute steady percentiles.
+    let frames_planned = ((duration / interval_ms).round() as u64).max(2);
+    let eff_duration_ticks = frames_planned as f64 * interval_ticks as f64;
+    let timer = HiResTimer::new();
+    let cancel = opts.cancel_event;
+    let geom_w = GeometryF::from_rect(source.rect);
+    let geom_i = GeometryF::from_rect(opts.target_rect);
+    let p_max = lamp_p_max(geom_w, geom_i, 4.0);
+
+    let mut grid_buf: Vec<PointF> = Vec::with_capacity((tiles + 1) * (tiles + 1));
+    let mut render_times: Vec<f64> = Vec::with_capacity(frames_planned as usize + 2);
+    let mut intervals: Vec<f64> = Vec::with_capacity(frames_planned as usize + 2);
     let mut steady_raster: Vec<f64> = Vec::with_capacity(512);
     let mut steady_submit: Vec<f64> = Vec::with_capacity(512);
     let mut steady_total: Vec<f64> = Vec::with_capacity(512);
     let mut steady_intervals: Vec<f64> = Vec::with_capacity(512);
-    let mut prev_frame_end: Option<i64> = None;
-    let mut prev_was_presented = false;
-    let mut src_geom = GeometryF::from_rect(source.rect);
-    let i_geom = GeometryF::from_rect(opts.target_rect);
-    let _ = &mut src_geom;
-
-    let mut frame_idx: u32 = 0;
-    // Grid bbox of the previous rendered frame; `None` forces a full clear (first frame, or
-    // after a frame whose grid bbox was empty). Degenerate frames are skipped below and leave
-    // this untouched so the next rendered frame still clears the previous drawn region.
     let mut prev_bbox: Option<BBox> = None;
-    loop {
-        frame_idx += 1;
-        metrics.frames_requested += 1;
-        let frame_start = qpc_now();
-        let elapsed = ms_since(start, freq);
-        let raw = (elapsed / duration).clamp(0.0, 1.0) as f32;
-        let eased = smoothstep(raw);
-        let p = if opts.is_restore { 1.0 - eased } else { eased };
-        let grid = warp_grid(
-            GeometryF::from_rect(source.rect),
-            i_geom,
-            p,
-            tiles,
-            tiles,
-            false,
-        );
+    let mut tr_frames = String::new();
+    let mut tr_first_raster_end: i64 = 0;
+    let mut tr_first_submit_end: i64 = 0;
+    let mut tr_first_show: i64 = 0;
+    let mut tr_first_dwmflush_end: i64 = 0;
+    let mut tr_first_sig: i64 = 0;
+    let mut first_presented = false;
+    let mut cancelled = is_cancel_signaled(cancel);
+    let mut v0: i64 = qpc_now();
+    let start_loop = qpc_now();
+    let mut next_target: i64 = v0;
+    let mut last_actual_display: Option<i64> = None;
+    let mut frame_idx: u32 = 0;
+    let mut aborted_submit = false;
+    // Restore has no Hook first-frame gate, so mark the daemon busy immediately. Minimize
+    // marks busy only after signaling its own first-frame event, otherwise its own Hook gate
+    // would observe "busy" and skip waiting.
+    let mut busy_guard: Option<crate::daemon::BusyGuard> = if opts.is_restore {
+        Some(crate::daemon::BusyGuard::enter())
+    } else {
+        None
+    };
 
-        // Degenerate mesh guard (same idea as reference): skip near-collapsed frames.
+    'anim: loop {
+        if cancelled {
+            break;
+        }
+        frame_idx += 1;
+        if frame_idx > 600 {
+            break;
+        }
+        if frame_idx > 1 && is_cancel_signaled(cancel) {
+            cancelled = true;
+            break;
+        }
+        metrics.frames_requested += 1;
+        let is_first = frame_idx == 1;
+        let target_display = if is_first { v0 } else { next_target };
+        let raw = if is_first {
+            0.0f32
+        } else {
+            ((target_display - v0) as f64 / eff_duration_ticks).clamp(0.0, 1.0) as f32
+        };
+        let eased = smoothstep(raw);
+        let p = if opts.is_restore {
+            p_max * (1.0 - eased)
+        } else {
+            p_max * eased
+        };
+        let frame_start = qpc_now();
+        warp_grid_into(&mut grid_buf, geom_w, geom_i, p, tiles, tiles, false);
         let mut min_x = f32::INFINITY;
         let mut max_x = f32::NEG_INFINITY;
         let mut min_y = f32::INFINITY;
         let mut max_y = f32::NEG_INFINITY;
-        for pt in &grid {
+        for pt in &grid_buf {
             min_x = min_x.min(pt.x);
             max_x = max_x.max(pt.x);
             min_y = min_y.min(pt.y);
             max_y = max_y.max(pt.y);
         }
         let degenerate = (max_x - min_x) < 2.0 || (max_y - min_y) < 2.0;
-
-        // Existing `render_ms` timing window (kept unchanged for backward compatibility):
-        // rf0 is after grid/degenerate check, rf1 is after submit (and, on the first presented
-        // frame, after ShowWindow + DwmFlush + SetEvent).
         let rf0 = qpc_now();
         let mut raster_end = rf0;
+        let mut submit_start = rf0;
         let mut submit_end = rf0;
         let mut presented_this_frame = false;
         let mut first_this_frame = false;
+        let mut actual_display = target_display;
         if !degenerate {
-            let (any, cur_bbox) = render_frame(
-                &source.pixels,
-                sw,
-                sh,
-                stride,
-                dst,
-                cw,
-                ch,
-                &grid,
-                tiles,
-                canvas.left,
-                canvas.top,
-                prev_bbox,
-            );
+            let (any, cur_bbox) = if is_first && !opts.is_restore {
+                render_identity_frame(
+                    source.pixels,
+                    sw,
+                    sh,
+                    stride,
+                    dst,
+                    cw,
+                    ch,
+                    source.rect.left,
+                    source.rect.top,
+                    canvas.left,
+                    canvas.top,
+                )
+            } else {
+                render_frame(
+                    source.pixels,
+                    sw,
+                    sh,
+                    stride,
+                    dst,
+                    cw,
+                    ch,
+                    &grid_buf,
+                    tiles,
+                    canvas.left,
+                    canvas.top,
+                    prev_bbox,
+                )
+            };
             prev_bbox = cur_bbox;
             raster_end = qpc_now();
-            if any {
+            if any && !is_cancel_signaled(cancel) {
                 let pt_dst = POINT {
                     x: canvas.left,
                     y: canvas.top,
@@ -724,6 +1315,18 @@ pub fn render_genie(source: &FrameSource, opts: &RenderOptions) -> Result<Render
                     SourceConstantAlpha: 255,
                     AlphaFormat: AC_SRC_ALPHA as u8,
                 };
+                if !is_first {
+                    let open_at = target_display - period_ticks_i + phase_ticks;
+                    if qpc_now() < open_at && wait_until_qpc(open_at, freq, &timer, cancel) {
+                        cancelled = true;
+                        break 'anim;
+                    }
+                }
+                if is_cancel_signaled(cancel) {
+                    cancelled = true;
+                    break 'anim;
+                }
+                submit_start = qpc_now();
                 let ok = unsafe {
                     UpdateLayeredWindow(
                         ghost,
@@ -739,134 +1342,184 @@ pub fn render_genie(source: &FrameSource, opts: &RenderOptions) -> Result<Render
                 };
                 submit_end = qpc_now();
                 if ok != 0 {
-                    if metrics.frames_presented == 0 {
-                        unsafe {
-                            ShowWindow(ghost, SW_SHOWNOACTIVATE);
+                    if !first_presented {
+                        if is_cancel_signaled(cancel) {
+                            cancelled = true;
+                            break 'anim;
+                        }
+                        if !crate::daemon::show_active_ghost(opts.seq, ghost) {
+                            cancelled = true;
+                            break 'anim;
+                        }
+                        let show_t = qpc_now();
+                        if tracing {
+                            tr_first_show = show_t;
+                        }
+                        if is_cancel_signaled(cancel) {
+                            cancelled = true;
+                            break 'anim;
                         }
                         let df0 = qpc_now();
-                        unsafe {
-                            let _ = DwmFlush();
-                        }
+                        let flush_hr = unsafe { DwmFlush() };
                         let df1 = qpc_now();
-                        let ff = ms_since(t_setup0, freq);
-                        first_frame_at = Some(ff);
-                        metrics.first_frame_ms = (elapsed + metrics.setup_ms).max(0.0);
-                        metrics.first_frame_raster_ms =
-                            (raster_end - rf0) as f64 * 1000.0 / freq as f64;
-                        metrics.first_frame_submit_ms =
-                            (submit_end - raster_end) as f64 * 1000.0 / freq as f64;
-                        metrics.first_frame_dwmflush_ms = (df1 - df0) as f64 * 1000.0 / freq as f64;
+                        if tracing {
+                            tr_first_dwmflush_end = df1;
+                        }
+                        if flush_hr != 0 || is_cancel_signaled(cancel) {
+                            if is_cancel_signaled(cancel) {
+                                cancelled = true;
+                            } else {
+                                metrics.presentation_failed = true;
+                                eprintln!(
+                                    "[render] first frame DwmFlush failed hr=0x{:08X} seq={} hwnd=0x{:X}",
+                                    flush_hr as u32,
+                                    opts.seq,
+                                    opts.hwnd as usize
+                                );
+                            }
+                            break 'anim;
+                        }
+                        // Only after ShowWindow + DwmFlush==S_OK is the first frame confirmed
+                        // presented; signal the Hook gate only now (never before confirmation).
                         if let Some(ev) = opts.first_frame_event {
                             unsafe {
-                                windows_sys::Win32::System::Threading::SetEvent(ev);
+                                SetEvent(ev);
                             }
                         }
+                        // Signal busy only after the success event; otherwise the same Hook's gate
+                        // waiting on [first_frame, busy] could observe its own animation as "busy".
+                        if !opts.is_restore {
+                            busy_guard = Some(crate::daemon::BusyGuard::enter());
+                        }
+                        first_presented = true;
                         first_this_frame = true;
+                        metrics.first_frame_presented = true;
+                        if tracing {
+                            tr_first_sig = qpc_now();
+                        }
+                        v0 = df1;
+                        next_target = v0 + interval_ticks;
+                        if is_cancel_signaled(cancel) {
+                            cancelled = true;
+                        }
+                        metrics.first_frame_ms = (df1 - t_setup0) as f64 * 1000.0 / freq_f;
+                        metrics.first_frame_raster_ms = (raster_end - rf0) as f64 * 1000.0 / freq_f;
+                        metrics.first_frame_submit_ms =
+                            (submit_end - submit_start) as f64 * 1000.0 / freq_f;
+                        metrics.first_frame_dwmflush_ms = (df1 - df0) as f64 * 1000.0 / freq_f;
+                        metrics.first_frame_total_ms = (df1 - frame_start) as f64 * 1000.0 / freq_f;
+                        if tracing {
+                            tr_first_raster_end = raster_end;
+                            tr_first_submit_end = submit_end;
+                        }
+                        actual_display = v0;
+                    } else {
+                        let late = submit_end + lead_ticks - target_display;
+                        if late > 0 {
+                            let mut missed = (late as f64 / period_ticks_i as f64).ceil() as i64;
+                            if missed < 1 {
+                                missed = 1;
+                            }
+                            actual_display = target_display + missed * period_ticks_i;
+                        }
+                        next_target = actual_display + interval_ticks;
                     }
                     metrics.frames_presented += 1;
                     presented_this_frame = true;
+                } else {
+                    eprintln!(
+                        "[render] UpdateLayeredWindow failed seq={} hwnd=0x{:X}",
+                        opts.seq, opts.hwnd as usize
+                    );
+                    if !first_presented {
+                        aborted_submit = true;
+                    }
                 }
             }
         } else {
             metrics.degenerate_frames += 1;
         }
-        let rf1 = qpc_now();
-        let frame_total_ms = (rf1 - frame_start) as f64 * 1000.0 / freq as f64;
-        let raster_ms = (raster_end - rf0) as f64 * 1000.0 / freq as f64;
-        let submit_ms = (submit_end - raster_end) as f64 * 1000.0 / freq as f64;
-
-        render_times.push((rf1 - rf0) as f64 * 1000.0 / freq as f64);
-        if frame_idx > 1 {
-            intervals.push((rf1 - last_frame_start) as f64 * 1000.0 / freq as f64);
-        }
-        last_frame_start = rf1;
-
-        // C1-A: first presented frame is reported separately; steady stats include only normal
-        // frames after it (degenerate frames are counted, never pushed into steady samples).
-        if first_this_frame {
-            metrics.first_frame_total_ms = frame_total_ms;
-        }
-        let is_steady = presented_this_frame && !first_this_frame;
-        if is_steady {
-            steady_raster.push(raster_ms);
-            steady_submit.push(submit_ms);
-            steady_total.push(frame_total_ms);
-            if prev_was_presented {
-                if let Some(prev_end) = prev_frame_end {
-                    steady_intervals.push((rf1 - prev_end) as f64 * 1000.0 / freq as f64);
+        let frame_end_logic = qpc_now();
+        let raster_ms = (raster_end - rf0) as f64 * 1000.0 / freq_f;
+        let submit_ms = if presented_this_frame {
+            (submit_end - submit_start) as f64 * 1000.0 / freq_f
+        } else {
+            0.0
+        };
+        let work_ms = if presented_this_frame {
+            ((raster_end - frame_start) + (submit_end - submit_start)) as f64 * 1000.0 / freq_f
+        } else {
+            0.0
+        };
+        let displayed_interval = if presented_this_frame {
+            last_actual_display.map(|prev| (actual_display - prev) as f64 * 1000.0 / freq_f)
+        } else {
+            None
+        };
+        if presented_this_frame {
+            render_times.push(work_ms);
+            if let Some(iv) = displayed_interval {
+                intervals.push(iv);
+            }
+            last_actual_display = Some(actual_display);
+            if !first_this_frame && first_presented {
+                steady_raster.push(raster_ms);
+                steady_submit.push(submit_ms);
+                steady_total.push(work_ms);
+                if let Some(iv) = displayed_interval {
+                    steady_intervals.push(iv);
                 }
             }
         }
-        prev_was_presented = presented_this_frame;
-        prev_frame_end = Some(rf1);
-
-        if raw >= 1.0 {
-            break;
-        }
-        // Frame pacing: period=max(render, interval) measured from frame start.
-        let now = qpc_now();
-        let spent = (now - rf0) as f64 * 1000.0 / freq as f64;
-        let wait_ms = frame_interval_ms - spent;
-        if let Some(t) = &timer {
-            t.sleep_ms(wait_ms);
+        let elapsed_ms = if is_first {
+            0.0
         } else {
-            std::thread::sleep(std::time::Duration::from_millis(wait_ms.max(0.0) as u64));
-        }
-        if frame_idx > 500 {
-            break; // safety bound
-        }
-    }
-
-    metrics.total_ms = ms_since(start, freq);
-
-    // Teardown order: for restore, request the window-owning Hook to uncloak WHILE ghost still covers it,
-    // wait for acknowledgement, then destroy ghost, then restore transitions.
-    if opts.is_restore && opts.we_cloaked {
-        if let Some(ev) = opts.uncloak_event {
-            unsafe {
-                SetEvent(ev);
-            }
-            if let Some(ack) = opts.uncloaked_event {
-                let r = unsafe { WaitForSingleObject(ack, 150) };
-                if r != 0 {
-                    eprintln!(
-                        "[render] uncloak ack timeout seq-hwnd=0x{:X}",
-                        opts.hwnd as usize
-                    );
-                }
-            }
-        } else {
-            eprintln!(
-                "[render] missing uncloak event hwnd=0x{:X}",
-                opts.hwnd as usize
+            (actual_display - v0) as f64 * 1000.0 / freq_f
+        };
+        if tracing {
+            use std::fmt::Write as _;
+            let _ = writeln!(
+                tr_frames,
+                "RFRAME seq={} pid={} dir={} idx={} presented={} degenerate={} frame_start={} raster_start={} raster_end={} submit_start={} submit_end={} display_target={} frame_end={} elapsed_ms={:.3} raw={:.4} p={:.4}",
+                opts.seq,
+                opts.source_pid,
+                opts.dir_name,
+                frame_idx,
+                presented_this_frame,
+                degenerate,
+                frame_start,
+                rf0,
+                raster_end,
+                submit_start,
+                submit_end,
+                actual_display,
+                frame_end_logic,
+                elapsed_ms,
+                raw,
+                p
             );
         }
+        if raw >= 1.0 - 1.0e-6 || aborted_submit {
+            if presented_this_frame && !is_first {
+                unsafe {
+                    let _ = DwmFlush();
+                }
+            }
+            break;
+        }
     }
-    unsafe {
-        DestroyWindow(ghost);
-    }
-    if opts.restore_transitions {
-        win::set_transitions_disabled(opts.hwnd, false);
-    }
-    unsafe {
-        SelectObject(mem_dc, old_obj);
-        DeleteObject(dib as _);
-        DeleteDC(mem_dc);
-        ReleaseDC(std::ptr::null_mut(), screen_dc);
-    }
-
-    let intervals_sorted_for_drop = intervals.clone();
+    let loop_end_qpc = qpc_now();
+    let tr_loop_end = if tracing { loop_end_qpc } else { 0 };
+    metrics.cancelled = cancelled;
+    metrics.total_ms = (loop_end_qpc - start_loop) as f64 * 1000.0 / freq_f;
+    let drop_threshold = interval_ms * 1.25 + 0.01;
+    metrics.dropped_frames = intervals.iter().filter(|v| **v > drop_threshold).count() as u32;
     metrics.render_ms_p50 = percentile(render_times.clone(), 0.50);
     metrics.render_ms_p95 = percentile(render_times.clone(), 0.95);
     metrics.render_ms_max = render_times.iter().cloned().fold(0.0_f64, f64::max);
     metrics.interval_ms_p50 = percentile(intervals.clone(), 0.50);
     metrics.interval_ms_p95 = percentile(intervals.clone(), 0.95);
     metrics.interval_ms_max = intervals.iter().cloned().fold(0.0_f64, f64::max);
-    let drop_threshold = frame_interval_ms * 1.5;
-    metrics.dropped_frames = intervals_sorted_for_drop
-        .iter()
-        .filter(|v| **v > drop_threshold)
-        .count() as u32;
     metrics.steady_frames = steady_total.len() as u32;
     let (p50, p95, max) = summarize_in_place(&mut steady_raster);
     metrics.steady_raster_ms_p50 = p50;
@@ -884,13 +1537,86 @@ pub fn render_genie(source: &FrameSource, opts: &RenderOptions) -> Result<Render
     metrics.steady_interval_ms_p50 = p50;
     metrics.steady_interval_ms_p95 = p95;
     metrics.steady_interval_ms_max = max;
-    let _ = first_frame_at;
+
+    // Teardown order: for restore, request the window-owning Hook to uncloak WHILE ghost still
+    // covers it, wait boundedly for a verified ack or explicit failure, then destroy ghost,
+    // then restore transitions. A timeout is never treated as success.
+    if opts.cloaked_teardown && opts.we_cloaked {
+        if opts.uncloak_event.is_some() {
+            let ok = unsafe { signal_uncloak_and_wait(opts) };
+            if !ok {
+                metrics.uncloak_failed = true;
+                eprintln!(
+                    "[render] uncloak ack failed/timeout seq={} hwnd=0x{:X}",
+                    opts.seq, opts.hwnd as usize
+                );
+            }
+        } else {
+            metrics.uncloak_failed = true;
+            eprintln!(
+                "[render] missing uncloak event hwnd=0x{:X}",
+                opts.hwnd as usize
+            );
+        }
+    }
+    unsafe {
+        // Clear the shared registry only after the window is truly destroyed so cancel
+        // requests wait for done_event instead of acking while the ghost may still show.
+        DestroyWindow(ghost);
+        crate::daemon::clear_active_ghost(opts.seq, ghost);
+    }
+    let tr_ghost_destroyed = if tracing { qpc_now() } else { 0 };
+    if opts.restore_transitions {
+        win::set_transitions_disabled(opts.hwnd, false);
+    }
+    unsafe {
+        SelectObject(mem_dc, old_obj);
+        DeleteObject(dib as _);
+        DeleteDC(mem_dc);
+        ReleaseDC(std::ptr::null_mut(), screen_dc);
+    }
+    let tr_teardown_done = if tracing { qpc_now() } else { 0 };
 
     if let Some(ev) = opts.done_event {
         unsafe {
-            windows_sys::Win32::System::Threading::SetEvent(ev);
+            SetEvent(ev);
         }
     }
+    if tracing {
+        use std::fmt::Write as _;
+        let tr_done_sig = qpc_now();
+        let dir = opts.dir_name;
+        let mut block = String::with_capacity(320 + tr_frames.len());
+        let _ = writeln!(
+            block,
+            "RTRACE seq={} pid={} dir={} freq={} refresh_hz={:.3} period_ms={:.3} k={} interval_ms={:.3} frames_planned={} cancelled={} t_entry={} t_ghost_created={} t_setup_done={} t_first_raster_end={} t_first_submit_end={} t_first_show={} t_first_dwmflush_end={} t_first_sig={} t_loop_end={} t_ghost_destroyed={} t_teardown_done={} t_done_sig={}",
+            opts.seq,
+            opts.source_pid,
+            dir,
+            freq,
+            refresh_hz,
+            period_ms,
+            refresh_k,
+            interval_ms,
+            frames_planned,
+            if cancelled { 1 } else { 0 },
+            tr_entry,
+            tr_ghost,
+            tr_setup,
+            tr_first_raster_end,
+            tr_first_submit_end,
+            tr_first_show,
+            tr_first_dwmflush_end,
+            tr_first_sig,
+            tr_loop_end,
+            tr_ghost_destroyed,
+            tr_teardown_done,
+            tr_done_sig
+        );
+        block.push_str(&tr_frames);
+        crate::daemon::trace_append(&block);
+    }
+    drop(busy_guard);
     Ok(metrics)
 }
 
@@ -1591,29 +2317,30 @@ mod tests {
     fn from_snapshot_transfers_pixels_without_reallocation() {
         use crate::capture::Snapshot;
         let expected = make_test_image(64, 48);
-        let ptr = expected.as_ptr();
         let snap = Snapshot {
             width: 64,
             height: 48,
             stride: 64 * 4,
-            pixels: expected,
+            pixels: expected.clone(),
             rect: RectI32::new(10, 20, 74, 68),
             raw_rect: RectI32::new(12, 22, 72, 66),
             alpha_forced_opaque: false,
+            scaled_dpi_unaware: false,
             capture_ms: 1.25,
             success: true,
         };
-        let fs = FrameSource::from_snapshot(snap);
+        let ptr = snap.pixels.as_ptr();
+        let fs = FrameSource::from_snapshot(&snap);
         assert_eq!(
             fs.pixels.as_ptr(),
             ptr,
-            "pixels must be moved, not cloned/reallocated"
+            "pixels must be borrowed in place, not cloned/reallocated"
         );
         assert_eq!(fs.width, 64);
         assert_eq!(fs.height, 48);
         assert_eq!(fs.stride, 64 * 4);
         assert_eq!(fs.rect, RectI32::new(10, 20, 74, 68));
-        assert_eq!(fs.pixels, make_test_image(64, 48));
+        assert_eq!(fs.pixels, expected.as_slice());
     }
 
     // P2-C-CPU-2 controlled handoff comparison at the real restore snapshot size (966x673x4).
@@ -1636,6 +2363,7 @@ mod tests {
             rect,
             raw_rect: rect,
             alpha_forced_opaque: false,
+            scaled_dpi_unaware: false,
             capture_ms: 0.0,
             success: true,
         };
@@ -1648,11 +2376,11 @@ mod tests {
                 width: snap.width,
                 height: snap.height,
                 stride: snap.stride,
-                pixels: snap.pixels.clone(),
+                pixels: &snap.pixels,
                 rect: snap.rect,
             };
             std::hint::black_box(&old);
-            let moved = FrameSource::from_snapshot(make_snap());
+            let moved = FrameSource::from_snapshot(&snap);
             std::hint::black_box(&moved);
         }
         let mut clone_times = Vec::with_capacity(reps);
@@ -1666,27 +2394,26 @@ mod tests {
                 width: snap.width,
                 height: snap.height,
                 stride: snap.stride,
-                pixels: snap.pixels.clone(),
+                pixels: &snap.pixels,
                 rect: snap.rect,
             };
             let t1 = qpc_now();
             std::hint::black_box(&old);
             clone_times.push((t1 - t0) as f64 * 1000.0 / freq as f64);
 
-            // New path: captured snapshot is moved into FrameSource with no allocation/copy.
+            // New path: FrameSource borrows the captured snapshot in place (no copy).
             let snap2 = make_snap();
             let t2 = qpc_now();
-            let moved = FrameSource::from_snapshot(snap2);
+            let moved = FrameSource::from_snapshot(&snap2);
             let t3 = qpc_now();
             std::hint::black_box(&moved);
             move_times.push((t3 - t2) as f64 * 1000.0 / freq as f64);
 
-            if old.pixels != moved.pixels {
+            if moved.pixels != snap2.pixels.as_slice() {
                 mismatches += 1;
             }
-            drop(old);
             drop(snap);
-            drop(moved);
+            drop(snap2);
         }
         let stat = |v: &mut Vec<f64>| -> (f64, f64, f64, f64) {
             let avg = v.iter().sum::<f64>() / v.len() as f64;
@@ -1705,6 +2432,18 @@ mod tests {
     // Controlled same-input timing comparison of the production `render_frame` against the exact
     // pre-optimization oracle. Run in release only:
     //   cargo test --release -p lumendockd bench_formal_render_frame_before_after -- --ignored --nocapture
+    #[test]
+    fn target_refresh_multiple_selects_refresh_divisors_near_60hz() {
+        assert_eq!(target_refresh_multiple(60.0), 1); // 60 fps
+        assert_eq!(target_refresh_multiple(75.0), 1); // 75 fps
+        assert_eq!(target_refresh_multiple(120.0), 2); // 60 fps
+        assert_eq!(target_refresh_multiple(144.0), 2); // 72 fps
+        assert_eq!(target_refresh_multiple(165.0), 3); // 55 fps
+        assert_eq!(target_refresh_multiple(240.0), 3); // 80 fps
+        assert_eq!(target_refresh_multiple(360.0), 5); // 72 fps
+        assert_eq!(target_refresh_multiple(30.0), 1); // 30 fps
+    }
+
     #[test]
     #[ignore = "timing benchmark; run with --release --ignored --nocapture"]
     fn bench_formal_render_frame_before_after() {

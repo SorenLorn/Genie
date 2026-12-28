@@ -95,15 +95,17 @@ pub fn lamp_vertex(tx: f32, ty: f32, p: f32, w: GeometryF, i: GeometryF) -> Poin
 
 /// Computes an (nx+1) x (ny+1) grid of screen-space vertices.
 /// `side_dock` swaps w/i x/y axes for left/right docks (as in the reference renderer).
-pub fn warp_grid(
+pub fn warp_grid_into(
+    out: &mut Vec<PointF>,
     w: GeometryF,
     i: GeometryF,
     p: f32,
     x_tiles: usize,
     y_tiles: usize,
     side_dock: bool,
-) -> Vec<PointF> {
-    let mut out = Vec::with_capacity((x_tiles + 1) * (y_tiles + 1));
+) {
+    out.clear();
+    out.reserve((x_tiles + 1) * (y_tiles + 1));
     for y in 0..=y_tiles {
         for x in 0..=x_tiles {
             let tx = x as f32 / x_tiles.max(1) as f32;
@@ -119,7 +121,45 @@ pub fn warp_grid(
             out.push(pt);
         }
     }
+}
+
+/// Computes an (nx+1) x (ny+1) grid of screen-space vertices.
+/// Convenience wrapper around `warp_grid_into`; use the `_into` form in hot loops to
+/// avoid allocating a new vertex vector on every animation frame.
+pub fn warp_grid(
+    w: GeometryF,
+    i: GeometryF,
+    p: f32,
+    x_tiles: usize,
+    y_tiles: usize,
+    side_dock: bool,
+) -> Vec<PointF> {
+    let mut out = Vec::with_capacity((x_tiles + 1) * (y_tiles + 1));
+    warp_grid_into(&mut out, w, i, p, x_tiles, y_tiles, side_dock);
     out
+}
+
+/// Largest progress `p < 1` whose warped grid remains at least `min_height` pixels tall.
+///
+/// The lamp curve collapses to a zero-height line at `p == 1`. The reference renderer
+/// treats those tail frames as degenerate/invisible; here the animation instead maps the
+/// endpoint onto this slightly inset progress so both Minimize and Restore share a visible,
+/// symmetric ~`min_height` px bar at the taskbar icon edge (no hidden-then-flash endpoint and
+/// no post-duration static freeze).
+pub fn lamp_p_max(w: GeometryF, i: GeometryF, min_height: f32) -> f32 {
+    let target_below = i.y + i.height * 0.5 >= w.y + w.height * 0.5;
+    let full_height = if target_below {
+        i.y - w.y
+    } else {
+        (w.y + w.height) - (i.y + i.height)
+    };
+    let min_h = min_height.max(1.0);
+    if !full_height.is_finite() || full_height <= min_h {
+        return 0.9;
+    }
+    let ratio = (min_h / full_height).clamp(0.0, 0.5);
+    let p = SPLIT + (1.0 - SPLIT) * (1.0 - ratio);
+    p.clamp(SPLIT + 0.01, 0.9999)
 }
 
 /// Generates a rounded-rectangle outline in canvas-local coordinates, using cubic Beziers.
@@ -271,5 +311,51 @@ mod tests {
         assert!(b.left <= win.left && b.right >= win.right);
         assert!(b.top <= win.top && b.bottom >= win.bottom);
         assert!((b.width() as i64) * (b.height() as i64) <= 64 * 1024 * 1024);
+    }
+
+    #[test]
+    fn p_max_keeps_grid_above_min_height_for_below_and_above_targets() {
+        let w = GeometryF::new(134.0, 125.0, 1207.0, 841.0);
+        let i = GeometryF::new(522.0, 1020.0, 28.0, 41.0);
+        let p = lamp_p_max(w, i, 4.0);
+        assert!(p < 1.0 && p > 0.99);
+        let g = warp_grid(w, i, p, 24, 24, false);
+        let (min_y, max_y) = g
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), pt| {
+                (a.min(pt.y), b.max(pt.y))
+            });
+        assert!(max_y - min_y >= 3.99, "height {}", max_y - min_y);
+        // Mirrored target above the window must produce the same visible height.
+        let i_top = GeometryF::new(522.0, 20.0, 28.0, 41.0);
+        let pt = lamp_p_max(w, i_top, 4.0);
+        let gt = warp_grid(w, i_top, pt, 24, 24, false);
+        let (tmin, tmax) = gt
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), pt| {
+                (a.min(pt.y), b.max(pt.y))
+            });
+        assert!(tmax - tmin >= 3.99, "top height {}", tmax - tmin);
+    }
+
+    #[test]
+    fn warp_grid_into_matches_allocating_warp_grid_and_reuses_capacity() {
+        let w = GeometryF::new(0.0, 0.0, 1280.0, 720.0);
+        let i = GeometryF::new(600.0, 1010.0, 22.0, 33.0);
+        let mut buf = Vec::with_capacity(2000);
+        for k in 0..5 {
+            let p = k as f32 / 4.0;
+            warp_grid_into(&mut buf, w, i, p, 12, 10, false);
+            let g = warp_grid(w, i, p, 12, 10, false);
+            assert_eq!(buf, g);
+            assert!(buf.capacity() >= buf.len());
+        }
+        let cap = buf.capacity();
+        warp_grid_into(&mut buf, w, i, 0.5, 12, 10, false);
+        assert_eq!(
+            buf.capacity(),
+            cap,
+            "grid buffer must be reused without reallocating"
+        );
     }
 }

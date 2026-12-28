@@ -280,6 +280,16 @@ fn build_layout_error_response(
 fn run_protocol() -> i32 {
     let process_start = Instant::now();
     win::enable_per_monitor_dpi();
+    // Test-only fault injection (opt-in env vars, absent in normal runs).
+    if let Ok(ms) = std::env::var("LUMEN_UIA_HELPER_HANG_MS") {
+        if let Ok(ms) = ms.parse::<u64>() {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+    }
+    if std::env::var("LUMEN_UIA_HELPER_EXIT").is_ok() {
+        eprintln!("LUMEN_UIA_HELPER injected exit");
+        return 7;
+    }
 
     // One-shot lifecycle: exactly one request per process, bounded stdin idle wait.
     let mut req_bytes = [0u8; REQUEST_SIZE];

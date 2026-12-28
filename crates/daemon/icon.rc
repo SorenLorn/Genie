@@ -1,3 +1,5 @@
 // Windows application icon for lumendockd.exe (resource ID 1).
-// Keep ID 1 in sync with APP_ICON_RESOURCE_ID in src/daemon.rs.
+// Resource 2 is a BMP-only small icon group used for the window class and system tray so
+// LoadIconW does not pull in WIC/windowscodecs handles.
 1 ICON "../../assets/logo/genie.ico"
+2 ICON "../../assets/logo/genie-tray.ico"

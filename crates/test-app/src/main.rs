@@ -14,8 +14,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowRect, LoadCursorW, PostQuitMessage, RegisterClassW, ShowWindow, TranslateMessage,
     IDC_ARROW, MSG, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, WM_DESTROY, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_PAINT, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-    WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
+    WM_KEYDOWN, WM_PAINT, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZE,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
 };
 
 const CLASS_NAME: &str = "LumenTestWindowClass";
@@ -23,6 +23,9 @@ const WINDOW_TITLE: &str = "Lumen Test App";
 
 const WM_APP_MINIMIZE: u32 = 0x8001;
 const WM_APP_RESTORE: u32 = 0x8002;
+const WM_APP_RECREATE: u32 = 0x8003;
+
+static RECREATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -110,8 +113,52 @@ unsafe extern "system" fn wnd_proc(
             ShowWindow(hwnd, SW_RESTORE);
             return 0;
         }
+        WM_APP_RECREATE => {
+            // Test-only: destroy this window and create a replacement in the same process,
+            // starting minimized so a restore path can observe HWND reuse / generation reset.
+            unsafe {
+                RECREATING.store(true, std::sync::atomic::Ordering::SeqCst);
+                DestroyWindow(hwnd);
+                let hinst = GetModuleHandleW(std::ptr::null());
+                let class_w = wide(CLASS_NAME);
+                let title_w = wide("Lumen Test App Recreated");
+                let style = WS_OVERLAPPED
+                    | WS_CAPTION
+                    | WS_SYSMENU
+                    | WS_MINIMIZEBOX
+                    | WS_MAXIMIZEBOX
+                    | WS_MINIMIZE
+                    | WS_VISIBLE;
+                let nh = CreateWindowExW(
+                    WS_EX_APPWINDOW,
+                    class_w.as_ptr(),
+                    title_w.as_ptr(),
+                    style,
+                    180,
+                    150,
+                    700,
+                    500,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    hinst,
+                    std::ptr::null(),
+                );
+                if !nh.is_null() {
+                    println!(
+                        "RECREATED hwnd=0x{:X} pid={} title=\"Lumen Test App Recreated\"",
+                        nh as usize,
+                        std::process::id()
+                    );
+                    let _ = std::io::stdout().flush();
+                }
+                RECREATING.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+            return 0;
+        }
         WM_DESTROY => {
-            PostQuitMessage(0);
+            if !RECREATING.load(std::sync::atomic::Ordering::SeqCst) {
+                PostQuitMessage(0);
+            }
             return 0;
         }
         _ => {}
@@ -124,6 +171,26 @@ fn main() {
         .skip(1)
         .find(|a| !a.starts_with("--"))
         .unwrap_or_else(|| WINDOW_TITLE.to_string());
+    // Optional test mode: create a per-monitor-v2 aware window (default stays DPI-unaware so
+    // the legacy high-DPI capture path is exercised by default).
+    if env::var("LUMEN_TEST_APP_DPI_AWARE")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+    {
+        unsafe {
+            let _ = windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+                windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            );
+        }
+    }
+    let width = env::var("LUMEN_TEST_APP_W")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(980);
+    let height = env::var("LUMEN_TEST_APP_H")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(680);
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
         let class_w = wide(CLASS_NAME);
@@ -150,8 +217,8 @@ fn main() {
             style,
             100,
             100,
-            980,
-            680,
+            width,
+            height,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinst,
@@ -182,11 +249,56 @@ fn main() {
         InvalidateRect(hwnd, std::ptr::null(), 1);
         let _ = std::io::stdout().flush();
 
+        // Optional second top-level window in the SAME process (cache identity / multi-window tests).
+        if env::var("LUMEN_TEST_APP_SECOND")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+        {
+            let class_w = wide(CLASS_NAME);
+            let title_w = wide("Lumen Test App #2");
+            let style = WS_OVERLAPPED
+                | WS_CAPTION
+                | WS_SYSMENU
+                | WS_MINIMIZEBOX
+                | WS_MAXIMIZEBOX
+                | WS_VISIBLE;
+            let h2 = CreateWindowExW(
+                WS_EX_APPWINDOW,
+                class_w.as_ptr(),
+                title_w.as_ptr(),
+                style,
+                220,
+                170,
+                800,
+                560,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                hinst,
+                std::ptr::null(),
+            );
+            if !h2.is_null() {
+                ShowWindow(h2, SW_SHOWNOACTIVATE);
+                UpdateWindow(h2);
+                InvalidateRect(h2, std::ptr::null(), 1);
+                let mut rc2: RECT = std::mem::zeroed();
+                GetWindowRect(h2, &mut rc2);
+                println!(
+                    "READY2 hwnd=0x{:X} pid={} title=\"Lumen Test App #2\" rect={},{},{},{}",
+                    h2 as usize,
+                    std::process::id(),
+                    rc2.left,
+                    rc2.top,
+                    rc2.right,
+                    rc2.bottom
+                );
+                let _ = std::io::stdout().flush();
+            }
+        }
+
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        let _ = DestroyWindow; // keep import intentionally available for future test paths
     }
 }

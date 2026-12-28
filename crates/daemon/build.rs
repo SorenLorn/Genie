@@ -58,6 +58,7 @@ fn rc_candidates() -> Vec<PathBuf> {
 fn main() {
     println!("cargo:rerun-if-changed=icon.rc");
     println!("cargo:rerun-if-changed=../../assets/logo/genie.ico");
+    println!("cargo:rerun-if-changed=../../assets/logo/genie-tray.ico");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

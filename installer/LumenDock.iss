@@ -6,10 +6,10 @@
 ; Build the installer:
 ;   ISCC.exe installer\LumenDock.iss
 ; Output:
-;   target\installer\output\LumenDock-Setup-0.1.0-x64.exe
+;   target\installer\output\LumenDock-Setup-0.1.1-x64.exe
 
 #define AppName "Lumen Dock"
-#define AppVersion "0.1.0"
+#define AppVersion "0.1.1"
 #define AppPublisher "SorenLorn"
 #define AppURL "https://github.com/SorenLorn/Genie"
 #define AppId "{{A63A0EEB-09B3-4EED-9DC8-FA9F908D5282}"
