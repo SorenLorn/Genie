@@ -4,7 +4,7 @@
 >
 > 审核对象：C1-A 指标口径修正（`crates/daemon/src/render.rs`、`crates/daemon/src/daemon.rs`）与 C1-B DirectComposition 最小验证（`experiments/p2c1-dcomp-spike/`、`docs/P2_C1_RENDER_BASELINE_AND_DCOMP_SPIKE.md`）。
 >
-> 参考：用户提到的 `docs/P2_C_GPU_DIAGNOSIS.md` 实际文件为 [docs/P2_C_GPU_RENDER_DIAGNOSIS.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P2_C_GPU_RENDER_DIAGNOSIS.md)，另有 [docs/P2_C_GPU_FEASIBILITY_REVIEW.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P2_C_GPU_FEASIBILITY_REVIEW.md)。
+> 参考：用户提到的 `docs/P2_C_GPU_DIAGNOSIS.md` 实际文件为 [docs/P2_C_GPU_RENDER_DIAGNOSIS.md](P2_C_GPU_RENDER_DIAGNOSIS.md)，另有 [docs/P2_C_GPU_FEASIBILITY_REVIEW.md](P2_C_GPU_FEASIBILITY_REVIEW.md)。
 
 ## 结论速览
 
@@ -52,7 +52,7 @@
 
 ### 2.1 正确性结论
 
-审查 [render.rs](file:///G:/Github-Warehouse/Lumen%20Dock/crates/daemon/src/render.rs) 与 [daemon.rs](file:///G:/Github-Warehouse/Lumen%20Dock/crates/daemon/src/daemon.rs) 后，指标拆分正确：
+审查 [render.rs](..\crates\daemon\src\render.rs) 与 [daemon.rs](..\crates\daemon\src\daemon.rs) 后，指标拆分正确：
 
 - **raster_ms**：`rf0`（`warp_grid` 与退化判定之后，render.rs:439）→ `raster_end`（`render_frame` 返回后，render.rs:448）。退化帧 `raster_end = rf0`，不计入 steady。
 - **submit_ms**：`raster_end` → `submit_end`（`UpdateLayeredWindow` 返回后，render.rs:472）。只含 ULW 调用，不含 DWM 合成/显示延迟；与注释和报告定义一致。
@@ -68,7 +68,7 @@
 实测核验：
 
 - 3 周期 smoke：`python scripts/e2e_test.py --cycles 3 --out target/p2c1_evidence/metrics_smoke`，退出码 0，3 个 E2E 周期全部通过；`e2_results.json` 3 条窗口状态全真；`daemon.log` 仅含预期 `target_unresolved` 与 `UIA_RESOLVED`，无 render/uncloak 错误或超时。
-- CSV 新列 40 列，数据行 40 列；旧消费者 [scripts/summarize_metrics.py](file:///G:/Github-Warehouse/Lumen%20Dock/scripts/summarize_metrics.py) 以旧键 DictReader 运行退出码 0，旧字段仍可解析；[scripts/e2e_test.py](file:///G:/Github-Warehouse/Lumen%20Dock/scripts/e2e_test.py) 运行前删除 CSV，避免旧头复用问题。
+- CSV 新列 40 列，数据行 40 列；旧消费者 [scripts/summarize_metrics.py](..\scripts\summarize_metrics.py) 以旧键 DictReader 运行退出码 0，旧字段仍可解析；[scripts/e2e_test.py](..\scripts\e2e_test.py) 运行前删除 CSV，避免旧头复用问题。
 
 ### 2.2 发现的问题
 
@@ -86,7 +86,7 @@
 
 ### 3.1 创建与释放顺序（基本正确）
 
-审查 [dcomp.rs](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/p2c1-dcomp-spike/src/dcomp.rs)：
+审查 [dcomp.rs](..\experiments\p2c1-dcomp-spike\src\dcomp.rs)：
 
 - `create_gpu_core`：`D3D11CreateDevice`（dcomp.rs:186–197）→ `IDXGIDevice.cast` → adapter → `CreateSwapChainForComposition`（dcomp.rs:236–238）→ `GetBuffer(0)` + 单 RTV（dcomp.rs:240–248）→ `DCompositionCreateDevice` → `CreateTargetForHwnd(ghost, true)` → `CreateVisual` → `SetContent(swapchain)` → `SetRoot(visual)` → `Commit`（dcomp.rs:251–267）。创建顺序合理。
 - `shutdown_gpu_core`：`target.SetRoot(None)` + `dcomp.Commit()` → drop `rtv/visual/target/dcomp/swapchain` → `context.ClearState()` → drop `context/device` → `DestroyWindow(ghost)`（dcomp.rs:409–440）。`run_dcomp`/`run_compat`/`leak_cycle`/`run_layered_probe` 均先 `drop(pipeline)` 再 `shutdown_gpu_core`。未发现明显 COM 引用循环；Rust `windows` 对象 RAII 降引用覆盖错误路径。
@@ -150,7 +150,7 @@
 
 ## 四、设备生命周期决策
 
-基于 `target/p2c1_evidence/spike/spike_results.json` 最新运行（5 轮/模式）与 [P0_PERFORMANCE_BUDGET.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P0_PERFORMANCE_BUDGET.md)（§2、§3、§4、§5）逐项比较。
+基于 `target/p2c1_evidence/spike/spike_results.json` 最新运行（5 轮/模式）与 [P0_PERFORMANCE_BUDGET.md](P0_PERFORMANCE_BUDGET.md)（§2、§3、§4、§5）逐项比较。
 
 ### 4.1 三方案对比
 

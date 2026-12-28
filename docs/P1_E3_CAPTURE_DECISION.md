@@ -1,6 +1,6 @@
 # P1-E3：截图方案决策文档（E3.1 复验修订版）
 
-> 本文件依据 E3.1 复验结果修订（首次 E3 报告基于无效数据，已作废；详见 [P1_E3_CAPTURE_RELIABILITY_REPORT.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P1_E3_CAPTURE_RELIABILITY_REPORT.md)）。
+> 本文件依据 E3.1 复验结果修订（首次 E3 报告基于无效数据，已作废；详见 [P1_E3_CAPTURE_RELIABILITY_REPORT.md](P1_E3_CAPTURE_RELIABILITY_REPORT.md)）。
 
 ## 决策摘要
 

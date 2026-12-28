@@ -40,6 +40,7 @@ MinVersion=10.0
 WizardStyle=modern
 ShowLanguageDialog=auto
 LanguageDetectionMethod=uilanguage
+UsePreviousLanguage=no
 OutputDir={#ProjectRoot}\target\installer\output
 OutputBaseFilename=LumenDock-Setup-{#AppVersion}-x64
 SetupIconFile={#ProjectRoot}\assets\logo\genie.ico
@@ -52,9 +53,19 @@ LicenseFile={#ProjectRoot}\LICENSE
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 
+[CustomMessages]
+english.StartOnBoot=Start Lumen Dock when Windows starts
+english.StartupGroup=Startup:
+english.DaemonShortcutComment=Start the Lumen Dock daemon in the background (system tray icon; right-click to exit)
+english.TestAppShortcutComment=Open the Lumen Dock test window
+chinesesimplified.StartOnBoot=开机时启动 Lumen Dock(&W)
+chinesesimplified.StartupGroup=启动：
+chinesesimplified.DaemonShortcutComment=在后台启动 Lumen Dock 守护进程（系统托盘图标；右键退出）
+chinesesimplified.TestAppShortcutComment=打开 Lumen Dock 测试窗口
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "autostart"; Description: "Start Lumen Dock when Windows starts"; GroupDescription: "Startup:"; Flags: unchecked
+Name: "autostart"; Description: "{cm:StartOnBoot}"; GroupDescription: "{cm:StartupGroup}"; Flags: unchecked
 
 [Files]
 Source: "{#ProjectRoot}\target\release\lumendockd.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -66,8 +77,8 @@ Source: "{#ProjectRoot}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProjectRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\lumen-launch.exe"; WorkingDir: "{app}"; IconFilename: "{app}\lumendockd.exe"; Comment: "Start the Lumen Dock daemon in the background (system tray icon; right-click to exit)"
-Name: "{autoprograms}\Lumen Test App"; Filename: "{app}\lumen-test-app.exe"; WorkingDir: "{app}"; IconFilename: "{app}\lumendockd.exe"; Comment: "Open the Lumen Dock test window"
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\lumen-launch.exe"; WorkingDir: "{app}"; IconFilename: "{app}\lumendockd.exe"; Comment: "{cm:DaemonShortcutComment}"
+Name: "{autoprograms}\Lumen Test App"; Filename: "{app}\lumen-test-app.exe"; WorkingDir: "{app}"; IconFilename: "{app}\lumendockd.exe"; Comment: "{cm:TestAppShortcutComment}"
 Name: "{autoprograms}\Uninstall {#AppName}"; Filename: "{uninstallexe}"; IconFilename: "{app}\lumendockd.exe"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\lumen-launch.exe"; WorkingDir: "{app}"; IconFilename: "{app}\lumendockd.exe"; Tasks: desktopicon
 

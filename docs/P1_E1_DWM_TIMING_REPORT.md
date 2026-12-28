@@ -295,17 +295,17 @@ E1 未单独测试 Target 被强制终止的场景。但 `window_close` 场景�
 
 | 文件 | 说明 |
 |---|---|
-| [timing.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e1-dwm-timing/out/timing.csv) | 所有场景的 QPC 时序数据（scenario, idx, t1_ms, t2_ms, t3_ms, we_cloaked, we_trans_off） |
-| [target.log](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e1-dwm-timing/out/target.log) | Target 进程完整日志（449 行，包含所有命令处理、DWM 操作、watchdog 事件） |
-| [controller.log](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e1-dwm-timing/out/controller.log) | Controller 进程日志 |
-| [desktop_rec.mp4](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e1-dwm-timing/out/desktop_rec.mp4) | Cloak_restore 场景桌面录制（30fps, 12s） |
-| [native_rec.mp4](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e1-dwm-timing/out/native_rec.mp4) | 原生基线桌面录制（30fps, 10s） |
+| [timing.csv](..\experiments\e1-dwm-timing\out\timing.csv) | 所有场景的 QPC 时序数据（scenario, idx, t1_ms, t2_ms, t3_ms, we_cloaked, we_trans_off） |
+| [target.log](..\experiments\e1-dwm-timing\out\target.log) | Target 进程完整日志（449 行，包含所有命令处理、DWM 操作、watchdog 事件） |
+| [controller.log](..\experiments\e1-dwm-timing\out\controller.log) | Controller 进程日志 |
+| [desktop_rec.mp4](..\experiments\e1-dwm-timing\out\desktop_rec.mp4) | Cloak_restore 场景桌面录制（30fps, 12s） |
+| [native_rec.mp4](..\experiments\e1-dwm-timing\out\native_rec.mp4) | 原生基线桌面录制（30fps, 10s） |
 
 实验代码位置：
-- [Cargo.toml](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e1-dwm-timing/Cargo.toml)
-- [src/common.rs](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e1-dwm-timing/src/common.rs)
-- [src/target.rs](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e1-dwm-timing/src/target.rs)
-- [src/controller.rs](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e1-dwm-timing/src/controller.rs)
+- [Cargo.toml](..\experiments\e1-dwm-timing\Cargo.toml)
+- [src/common.rs](..\experiments\e1-dwm-timing\src\common.rs)
+- [src/target.rs](..\experiments\e1-dwm-timing\src\target.rs)
+- [src/controller.rs](..\experiments\e1-dwm-timing\src\controller.rs)
 
 ---
 

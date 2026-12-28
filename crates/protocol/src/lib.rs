@@ -12,7 +12,6 @@ pub const CONTROL_FLAG_MINIMIZE_DISABLED: u32 = 4;
 pub const CONTROL_FLAG_RESTORE_DISABLED: u32 = 8;
 pub const CONTROL_FLAG_AUTO_PAUSED: u32 = 16;
 pub const CONTROL_FLAG_EXCLUDE_ACTIVE: u32 = 32;
-pub const CONTROL_FLAG_MAXIMIZE_DISABLED: u32 = 64;
 /// Maximum UTF-16 code units in the semicolon-separated exclude list.
 pub const CONTROL_EXCLUDE_U16: usize = 512;
 
@@ -65,8 +64,6 @@ pub const MAX_SNAPSHOT_PIXELS: u64 = 64 * 1024 * 1024;
 
 pub const EVENT_KIND_MINIMIZE_BEGIN: u32 = 1;
 pub const EVENT_KIND_RESTORE_BEGIN: u32 = 2;
-pub const EVENT_KIND_MAXIMIZE_BEGIN: u32 = 3;
-pub const EVENT_KIND_UNMAXIMIZE_BEGIN: u32 = 4;
 
 pub const FLAG_GATE_FIRST_FRAME: u32 = 1;
 pub const FLAG_WE_CLOAKED: u32 = 2;

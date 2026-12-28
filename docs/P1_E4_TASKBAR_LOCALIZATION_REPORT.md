@@ -1,9 +1,9 @@
 # P1-E4：任务栏图标定位验证报告（UIA + 光标快速路径）
 
-> **先行探索（非正式验收报告）**：本文件为正式 E4 任务说明下达前的探索性子研究（UIA 评分/延迟/缓存/句柄）；正式验收报告见 [P1_E4_TASKBAR_TARGET_DISCOVERY_REPORT.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P1_E4_TASKBAR_TARGET_DISCOVERY_REPORT.md)（数据目录 `out/e4.2-target-discovery/`）。
+> **先行探索（非正式验收报告）**：本文件为正式 E4 任务说明下达前的探索性子研究（UIA 评分/延迟/缓存/句柄）；正式验收报告见 [P1_E4_TASKBAR_TARGET_DISCOVERY_REPORT.md](P1_E4_TASKBAR_TARGET_DISCOVERY_REPORT.md)（数据目录 `out/e4.2-target-discovery/`）。
 
 > 阶段：P1-E4（独立实验，不修改产品代码、不进入 E5）
-> 对应 P0 条款：[P0_TECHNICAL_RESEARCH.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P0_TECHNICAL_RESEARCH.md) §2.5 / [P0_ARCHITECTURE_PROPOSAL.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P0_ARCHITECTURE_PROPOSAL.md) §4 TaskbarLocator / [P0_PERFORMANCE_BUDGET.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P0_PERFORMANCE_BUDGET.md) §4.1、H5 / [P0_RISK_REGISTER.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P0_RISK_REGISTER.md) R-05/R-06/R-21
+> 对应 P0 条款：[P0_TECHNICAL_RESEARCH.md](P0_TECHNICAL_RESEARCH.md) §2.5 / [P0_ARCHITECTURE_PROPOSAL.md](P0_ARCHITECTURE_PROPOSAL.md) §4 TaskbarLocator / [P0_PERFORMANCE_BUDGET.md](P0_PERFORMANCE_BUDGET.md) §4.1、H5 / [P0_RISK_REGISTER.md](P0_RISK_REGISTER.md) R-05/R-06/R-21
 > 前序结论：P1 原型（P1_EXPERIMENTS.md §3.4）UIA 准确率 3/4，本地化匹配失败（记事本 0 分），延迟 83–272ms，首次动画回退到任务栏中心。
 
 ## 一、执行摘要
@@ -36,8 +36,8 @@
 | 任务栏 | `Shell_TrayWnd` hwnd=0x100D8；rect `0,1032..1920,1080`（1920×48, 底部停靠）；DPI 96（100%）；`TaskbarAl=0`（左对齐）；`SHAppBarMessage(ABM_GETSTATE)` 状态 0（非自动隐藏）；副任务栏 0 个 |
 | 权限 | 普通用户、同一完整性级别 |
 | 实验工程 | `experiments/e4-taskbar/`（独立 Cargo 项目，debug 构建，`windows-sys 0.101` + `windows 0.61` UIA/COM） |
-| 最终输出目录 | [out/e4.1-taskbar/](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.1-taskbar) |
-| 首轮迭代（已修正的探针/句柄泄漏问题） | [out/e4.1-taskbar-run1-prev/](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.1-taskbar-run1-prev)（保留作对比，不用于结论） |
+| 最终输出目录 | [out/e4.1-taskbar/](..\experiments\e4-taskbar\out\e4.1-taskbar) |
+| 首轮迭代（已修正的探针/句柄泄漏问题） | [out/e4.1-taskbar-run1-prev/](..\experiments\e4-taskbar\out\e4.1-taskbar-run1-prev)（保留作对比，不用于结论） |
 
 任务栏按钮几何（UIA 实测）：应用按钮宽 **44px**、高 48px，间距 44px，左起 x=55（开始按钮 74px 后）；记事本按钮 `539..583`（cx=561）；自建窗口按钮 `495..539`（cx=517）。本节及后续「容差」以按钮宽度 44px 作为 P0 H5「误差 ≤ 图标宽度」的保守上界（实际图标宽约 24px，±20px 偏移亦 ≤ 24px）。
 
@@ -216,8 +216,8 @@
 
 ## 八、原始数据与复现
 
-- 代码：[experiments/e4-taskbar/](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar)（`src/main.rs`、`src/controller.rs`、`src/taskbar.rs`、`src/uia.rs`、`src/test_window.rs`）
-- 最终数据：[out/e4.1-taskbar/](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.1-taskbar)
+- 代码：[experiments/e4-taskbar/](..\experiments\e4-taskbar)（`src/main.rs`、`src/controller.rs`、`src/taskbar.rs`、`src/uia.rs`、`src/test_window.rs`）
+- 最终数据：[out/e4.1-taskbar/](..\experiments\e4-taskbar\out\e4.1-taskbar)
   - `environment.csv`（12 项环境枚举）
   - `taskbar_buttons.csv`（4 次 dump，共 81 行：name/automation_id/class_name/control_type/rect/width/center_x）
   - `accuracy.csv`（25 次查询 × baseline/improved = 50 行）

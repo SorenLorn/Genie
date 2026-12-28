@@ -5,9 +5,9 @@
 - 状态：**建议方案（待审核）** — 推荐方案 B（受条件约束），但句柄预算问题未由 A/B 任一方案解决，见第 6、7 节
 - 范围：任务栏目标定位链路中 UI Automation（UIA）COM 对象的生命周期架构；不修改正式产品代码，不改变定位协议，不新增 IPC
 - 关联：
-  - P1-E4 正式报告：[P1_E4_TASKBAR_TARGET_DISCOVERY_REPORT.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P1_E4_TASKBAR_TARGET_DISCOVERY_REPORT.md)
-  - P1-E4.1 环境与架构总报告：[P1_E4_1_ENVIRONMENT_AND_ARCHITECTURE_REPORT.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P1_E4_1_ENVIRONMENT_AND_ARCHITECTURE_REPORT.md)
-  - 原始数据目录：[out/e4.3-uia-lifecycle](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-uia-lifecycle)、[out/e4.3-multienv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-multienv)
+  - P1-E4 正式报告：[P1_E4_TASKBAR_TARGET_DISCOVERY_REPORT.md](P1_E4_TASKBAR_TARGET_DISCOVERY_REPORT.md)
+  - P1-E4.1 环境与架构总报告：[P1_E4_1_ENVIRONMENT_AND_ARCHITECTURE_REPORT.md](P1_E4_1_ENVIRONMENT_AND_ARCHITECTURE_REPORT.md)
+  - 原始数据目录：[out/e4.3-uia-lifecycle](..\experiments\e4-taskbar\out\e4.3-uia-lifecycle)、[out/e4.3-multienv](..\experiments\e4-taskbar\out\e4.3-multienv)
   - 实验代码：`experiments/e4-taskbar/src/bin/e4-uia-lifecycle.rs`、`e4-env-probe.rs`、`e4-center-retest.rs`、`e4-hwnd-reuse.rs`、`src/uia.rs`、`src/uia_direct.rs`
 
 ---
@@ -41,12 +41,12 @@ P1-E4 正式实验（CONDITIONAL PASS）验证了任务栏目标定位链路：A
 
 原始文件：
 
-- Plan A/B 逐次查询：[lifecycle_planA.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-uia-lifecycle/lifecycle_planA.csv)、[lifecycle_planB.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-uia-lifecycle/lifecycle_planB.csv)
-- 资源采样：[resources_planA.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-uia-lifecycle/resources_planA.csv)、[resources_planB.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-uia-lifecycle/resources_planB.csv)、[worker_shutdown.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-uia-lifecycle/worker_shutdown.csv)
-- 故障与失效：[lifecycle_faults.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-uia-lifecycle/lifecycle_faults.csv)、[element_invalidation.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-uia-lifecycle/element_invalidation.csv)、[hwnd_reuse.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-uia-lifecycle/hwnd_reuse.csv)、[hwnd_reuse_multi.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-uia-lifecycle/hwnd_reuse_multi.csv)
-- 非阻塞与跨线程：[blocking_probe.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-uia-lifecycle/blocking_probe.csv)、[cross_thread.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-uia-lifecycle/cross_thread.csv)
-- Explorer 重启 / 任务栏重建：[explorer_restart.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-multienv/explorer_restart.csv)、[e4-env-probe.log](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-multienv/e4-env-probe.log)
-- 汇总：[stats_summary.txt](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-uia-lifecycle/stats_summary.txt)
+- Plan A/B 逐次查询：[lifecycle_planA.csv](..\experiments\e4-taskbar\out\e4.3-uia-lifecycle\lifecycle_planA.csv)、[lifecycle_planB.csv](..\experiments\e4-taskbar\out\e4.3-uia-lifecycle\lifecycle_planB.csv)
+- 资源采样：[resources_planA.csv](..\experiments\e4-taskbar\out\e4.3-uia-lifecycle\resources_planA.csv)、[resources_planB.csv](..\experiments\e4-taskbar\out\e4.3-uia-lifecycle\resources_planB.csv)、[worker_shutdown.csv](..\experiments\e4-taskbar\out\e4.3-uia-lifecycle\worker_shutdown.csv)
+- 故障与失效：[lifecycle_faults.csv](..\experiments\e4-taskbar\out\e4.3-uia-lifecycle\lifecycle_faults.csv)、[element_invalidation.csv](..\experiments\e4-taskbar\out\e4.3-uia-lifecycle\element_invalidation.csv)、[hwnd_reuse.csv](..\experiments\e4-taskbar\out\e4.3-uia-lifecycle\hwnd_reuse.csv)、[hwnd_reuse_multi.csv](..\experiments\e4-taskbar\out\e4.3-uia-lifecycle\hwnd_reuse_multi.csv)
+- 非阻塞与跨线程：[blocking_probe.csv](..\experiments\e4-taskbar\out\e4.3-uia-lifecycle\blocking_probe.csv)、[cross_thread.csv](..\experiments\e4-taskbar\out\e4.3-uia-lifecycle\cross_thread.csv)
+- Explorer 重启 / 任务栏重建：[explorer_restart.csv](..\experiments\e4-taskbar\out\e4.3-multienv\explorer_restart.csv)、[e4-env-probe.log](..\experiments\e4-taskbar\out\e4.3-multienv\e4-env-probe.log)
+- 汇总：[stats_summary.txt](..\experiments\e4-taskbar\out\e4.3-uia-lifecycle\stats_summary.txt)
 
 ### 3.1 延迟对比（毫秒，线性插值分位数）
 
@@ -110,7 +110,7 @@ Plan A1 在调用方超时后可抛弃该线程，但被抛弃的线程/COM 对�
 
 ### 3.5 Explorer.exe 重启与任务栏重建（provider 重建）
 
-测试条件：`HKCU\...\Explorer\Advanced\TaskbarAl=1`，`taskkill /F /IM explorer.exe` 后由 WMI 启动新 `explorer.exe`（避免 shell 成为实验进程子进程）；随后恢复 `TaskbarAl=0` 并再次重启。原始记录：[explorer_restart.csv](file:///G:/GitHub-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-multienv/explorer_restart.csv)，日志：[e4-env-probe.log](file:///G:/GitHub-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-multienv/e4-env-probe.log)。
+测试条件：`HKCU\...\Explorer\Advanced\TaskbarAl=1`，`taskkill /F /IM explorer.exe` 后由 WMI 启动新 `explorer.exe`（避免 shell 成为实验进程子进程）；随后恢复 `TaskbarAl=0` 并再次重启。原始记录：[explorer_restart.csv](..\experiments\e4-taskbar\out\e4.3-multienv\explorer_restart.csv)，日志：[e4-env-probe.log](..\experiments\e4-taskbar\out\e4.3-multienv\e4-env-probe.log)。
 
 | 观测项 | 实测结果 |
 | :--- | :--- |
@@ -131,11 +131,11 @@ Plan A1 在调用方超时后可抛弃该线程，但被抛弃的线程/COM 对�
 
 ### 3.6 自动隐藏对 UIA 空结果的影响（补充）
 
-实测（[layout.csv](file:///G:/GitHub-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-multienv/layout.csv)）：任务栏自动隐藏且未悬停时，任务栏窗口矩形为 `0;1078..1920;1126`，UIA 查询返回 **0 个 Button/ListItem 元素（无错误）**；光标移至底部触发条 `(960;1079)` 后约 **151ms** 任务栏滑出为 `0;1032..1920;1080`，UIA 恢复 23 个元素（14 个应用按钮），AppId 匹配与快速路径均正常。因此"0 元素"的语义是 **任务栏不可见/未就绪**，不是"无此应用"；定位链路必须安全失败或等待/重试，不能据此错选。
+实测（[layout.csv](..\experiments\e4-taskbar\out\e4.3-multienv\layout.csv)）：任务栏自动隐藏且未悬停时，任务栏窗口矩形为 `0;1078..1920;1126`，UIA 查询返回 **0 个 Button/ListItem 元素（无错误）**；光标移至底部触发条 `(960;1079)` 后约 **151ms** 任务栏滑出为 `0;1032..1920;1080`，UIA 恢复 23 个元素（14 个应用按钮），AppId 匹配与快速路径均正常。因此"0 元素"的语义是 **任务栏不可见/未就绪**，不是"无此应用"；定位链路必须安全失败或等待/重试，不能据此错选。
 
 ### 3.7 跨线程 / 跨 Apartment 使用（重要负面发现）
 
-[cross_thread.csv](file:///G:/GitHub-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-uia-lifecycle/cross_thread.csv)：把在一个线程（MTA 或 STA）创建的 `IUIAutomation` 原始接口指针不做 COM 封送直接交给另一线程（MTA/STA 四种组合）调用 `ElementFromHandle`/查询，**四种组合全部返回成功（21 个按钮）**，没有 `RPC_E_WRONG_THREAD` 或崩溃。
+[cross_thread.csv](..\experiments\e4-taskbar\out\e4.3-uia-lifecycle\cross_thread.csv)：把在一个线程（MTA 或 STA）创建的 `IUIAutomation` 原始接口指针不做 COM 封送直接交给另一线程（MTA/STA 四种组合）调用 `ElementFromHandle`/查询，**四种组合全部返回成功（21 个按钮）**，没有 `RPC_E_WRONG_THREAD` 或崩溃。
 
 这不是"支持跨线程"的证据，而是**缺少安全护栏的证据**：
 
@@ -145,7 +145,7 @@ Plan A1 在调用方超时后可抛弃该线程，但被抛弃的线程/COM 对�
 
 ### 3.8 后台查询是否阻塞交互线程
 
-[blocking_probe.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-uia-lifecycle/blocking_probe.csv)：工作线程执行一次完整查询（57.9–64.0ms）期间，调用线程忙等自旋并记录连续迭代最大间隔：
+[blocking_probe.csv](..\experiments\e4-taskbar\out\e4.3-uia-lifecycle\blocking_probe.csv)：工作线程执行一次完整查询（57.9–64.0ms）期间，调用线程忙等自旋并记录连续迭代最大间隔：
 
 | 试验 | 自旋迭代次数 | 最大间隔 (ms) | 查询耗时 (ms) |
 | :--- | ---: | ---: | ---: |

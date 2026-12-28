@@ -9,10 +9,9 @@ use lumen_protocol::{
     snapshot_section_name, uncloak_event_name, uncloak_failed_event_name, uncloaked_event_name,
     ControlBlock, RectI32, SnapshotHeader, ACTIVE_ANIM_PROP, ANIM_BUSY_EVENT_NAME,
     CANCEL_GHOST_MSG_NAME, CANCEL_MSG_NAME, CONTROL_EXCLUDE_U16, CONTROL_FLAG_AUTO_PAUSED,
-    CONTROL_FLAG_DIAGNOSTICS, CONTROL_FLAG_EXCLUDE_ACTIVE, CONTROL_FLAG_MAXIMIZE_DISABLED,
-    CONTROL_FLAG_MINIMIZE_DISABLED, CONTROL_FLAG_PAUSED, CONTROL_FLAG_RESTORE_DISABLED,
-    CONTROL_MAGIC, CONTROL_VERSION, EVENT_KIND_MAXIMIZE_BEGIN, EVENT_KIND_MINIMIZE_BEGIN,
-    EVENT_KIND_RESTORE_BEGIN, EVENT_KIND_UNMAXIMIZE_BEGIN, FLAG_GATE_FIRST_FRAME, FLAG_WE_CLOAKED,
+    CONTROL_FLAG_DIAGNOSTICS, CONTROL_FLAG_EXCLUDE_ACTIVE, CONTROL_FLAG_MINIMIZE_DISABLED,
+    CONTROL_FLAG_PAUSED, CONTROL_FLAG_RESTORE_DISABLED, CONTROL_MAGIC, CONTROL_VERSION,
+    EVENT_KIND_MINIMIZE_BEGIN, EVENT_KIND_RESTORE_BEGIN, FLAG_GATE_FIRST_FRAME, FLAG_WE_CLOAKED,
     MAX_SNAPSHOT_PIXELS, PROTOCOL_VERSION, SNAPSHOT_HEADER_SIZE, SNAPSHOT_MAGIC,
     WORKER_BUSY_EVENT_NAME,
 };
@@ -52,10 +51,10 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GetAncestor, GetClassNameW, GetCursorPos, GetPropW,
     GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, IsZoomed, PostMessageW, RegisterWindowMessageW, RemovePropW,
-    SetPropW, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNORMAL, WINDOWPLACEMENT,
-    WM_SYSCOMMAND, WS_CHILD, WS_EX_TOOLWINDOW,
+    IsWindow, IsWindowVisible, PostMessageW, RegisterWindowMessageW, RemovePropW, SetPropW,
+    GA_ROOT, GWL_EXSTYLE, GWL_STYLE, SC_MINIMIZE, SC_RESTORE, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNORMAL, WINDOWPLACEMENT, WM_SYSCOMMAND, WS_CHILD,
+    WS_EX_TOOLWINDOW,
 };
 
 /// Win32 `BOOL` return type (`i32`), used by hook callbacks and `DllMain`.
@@ -107,16 +106,17 @@ const DLL_PROCESS_ATTACH: u32 = 1;
 const FIRST_FRAME_WAIT_MS: u32 = 110;
 // Hard gate deadline from Hook T0: a ghost first frame not shown by this point is cancelled
 // and the real minimize proceeds natively. The daemon signals the gate only after
-// ShowWindow + DwmFlush==S_OK confirms presentation; the deadline leaves room for the
-// original ShowWindow (~10-15 ms) plus bounded cleanup so the timeout path stays under the
-// P0 50 ms hard cap for the observed system-API range.
-const GATE_DEADLINE_MS: f64 = 34.0;
+// ShowWindow + DwmFlush==S_OK confirms presentation. Real windows with PrintWindow capture
+// (~15-40 ms) plus first-frame composition can legitimately need up to ~70 ms; the deadline
+// is a bounded safety ceiling, not a target.
+const GATE_DEADLINE_MS: f64 = 70.0;
 /// Maximum time from Hook entry allowed before starting PrintWindow (setup/event/section work
 /// must already be bounded). Guarantees no capture is started after the handoff budget is gone.
-const CAPTURE_PRE_BUDGET_MS: f64 = 6.0;
-/// Maximum time from Hook entry allowed for the synchronous PrintWindow capture. When capture
-/// exceeds this budget the animation is abandoned and the native minimize proceeds immediately.
-const CAPTURE_BUDGET_MS: f64 = 18.0;
+const CAPTURE_PRE_BUDGET_MS: f64 = 10.0;
+/// Maximum time from Hook entry allowed for the synchronous PrintWindow capture. Covers
+/// GPU/Electron windows and large windows where PrintWindow typically takes 15-40 ms; when
+/// capture exceeds this budget the animation is abandoned and native minimize proceeds.
+const CAPTURE_BUDGET_MS: f64 = 45.0;
 // Cross-process cancellation confirmation budget (Explorer total Hook overhead must stay ≤5 ms).
 const CANCEL_CONFIRM_WAIT_MS: u32 = 4;
 // Bound for cancelling a previous in-flight animation on the same HWND (also budget-capped).
@@ -1419,7 +1419,6 @@ struct DoneHandles {
     caller_pid: u32,
     target_pid: u32,
     role: &'static str,
-    dir: &'static str,
     decision: &'static str,
     reason: &'static str,
     pw_ms: f64,
@@ -1452,7 +1451,6 @@ struct CleanupData {
     caller_pid: u32,
     target_pid: u32,
     role: &'static str,
-    dir: &'static str,
     decision: &'static str,
     reason: &'static str,
     pw_ms: f64,
@@ -1508,23 +1506,6 @@ struct RestoreAnimate {
 
 enum RestoreOutcome {
     Animate(RestoreAnimate),
-    Fallback(FallbackTrace),
-    Skip,
-}
-
-#[derive(Clone, Copy)]
-struct ZoomAnimate {
-    kind: u32,
-    we_cloaked: bool,
-    old_ext: RectI32,
-    old_raw: RectI32,
-    start: HookStartInfo,
-    orig_start_qpc: i64,
-    cloak: CloakDiag,
-}
-
-enum ZoomOutcome {
-    Animate(ZoomAnimate),
     Fallback(FallbackTrace),
     Skip,
 }
@@ -1717,7 +1698,11 @@ unsafe fn trace_hook_cleanup(data: &CleanupData, t_hook_return: i64, presented: 
     if trace_path().is_none() {
         return;
     }
-    let dir = data.dir;
+    let dir = if data.is_restore {
+        "restore"
+    } else {
+        "minimize"
+    };
     let t_api_return = if data.trace[4] != 0 {
         data.trace[4]
     } else {
@@ -1943,7 +1928,6 @@ unsafe fn start_cleanup(
         caller_pid: handles.caller_pid,
         target_pid: handles.target_pid,
         role: handles.role,
-        dir: handles.dir,
         decision: handles.decision,
         reason: handles.reason,
         pw_ms: handles.pw_ms,
@@ -1989,8 +1973,6 @@ unsafe fn begin_animation(
     is_restore: bool,
     we_cloaked: bool,
     gate_first_frame: bool,
-    event_kind: u32,
-    rect_override: Option<(RectI32, RectI32)>,
 ) -> Result<DoneHandles, BeginFailure> {
     let daemon_hwnd = DAEMON_HWND.load(Ordering::SeqCst) as HWND;
     let msg = HOOK_MSG.load(Ordering::Relaxed);
@@ -2009,17 +1991,11 @@ unsafe fn begin_animation(
         CloseHandle(daemon_proc);
         return Err(BeginFailure::reason("target_identity_unavailable"));
     }
-    let (ext, raw) = match rect_override {
-        Some((e, r)) => (e, r),
-        None => {
-            let Some(ext) = get_ext_rect(hwnd) else {
-                CloseHandle(daemon_proc);
-                return Err(BeginFailure::reason("capture_rect_unavailable"));
-            };
-            let raw = get_raw_rect(hwnd).unwrap_or(ext);
-            (ext, raw)
-        }
+    let Some(ext) = get_ext_rect(hwnd) else {
+        CloseHandle(daemon_proc);
+        return Err(BeginFailure::reason("capture_rect_unavailable"));
     };
+    let raw = get_raw_rect(hwnd).unwrap_or(ext);
     let role = caller_role(pid, target_pid).as_str();
     let (mut cx, mut cy) = (0i32, 0i32);
     let mut pt: windows_sys::Win32::Foundation::POINT = std::mem::zeroed();
@@ -2062,7 +2038,11 @@ unsafe fn begin_animation(
         target_tid,
         target_create_time,
         seq,
-        event_kind,
+        event_kind: if is_restore {
+            EVENT_KIND_RESTORE_BEGIN
+        } else {
+            EVENT_KIND_MINIMIZE_BEGIN
+        },
         flags: (if gate_first_frame {
             FLAG_GATE_FIRST_FRAME
         } else {
@@ -2228,12 +2208,6 @@ unsafe fn begin_animation(
         SetEvent(capture_ready_ev);
     }
 
-    let dir = match event_kind {
-        EVENT_KIND_RESTORE_BEGIN => "restore",
-        EVENT_KIND_MAXIMIZE_BEGIN => "maximize",
-        EVENT_KIND_UNMAXIMIZE_BEGIN => "unmaximize",
-        _ => "minimize",
-    };
     Ok(DoneHandles {
         done: done_ev,
         uncloak: uncloak_ev,
@@ -2251,7 +2225,6 @@ unsafe fn begin_animation(
         caller_pid: pid,
         target_pid,
         role,
-        dir,
         decision: "animate",
         reason: "",
         pw_ms,
@@ -2393,24 +2366,23 @@ unsafe fn do_minimize_before_original(hwnd: HWND, entry: HookEntry) -> MinimizeO
             MinimizeOutcome::Skip
         };
     }
-    let mut handles =
-        match begin_animation(hwnd, false, false, true, EVENT_KIND_MINIMIZE_BEGIN, None) {
-            Ok(h) => h,
-            Err(bf) => {
-                if IsWindow(hwnd) != 0 {
-                    let _ = set_attr_u32(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, 0);
-                }
-                remove_in_flight(hwnd);
-                return if tracing {
-                    let mut f = fb("native", bf.reason);
-                    f.capture_ms = bf.capture_ms;
-                    f.pw_ms = bf.pw_ms;
-                    MinimizeOutcome::Fallback(f)
-                } else {
-                    MinimizeOutcome::Skip
-                };
+    let mut handles = match begin_animation(hwnd, false, false, true) {
+        Ok(h) => h,
+        Err(bf) => {
+            if IsWindow(hwnd) != 0 {
+                let _ = set_attr_u32(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, 0);
             }
-        };
+            remove_in_flight(hwnd);
+            return if tracing {
+                let mut f = fb("native", bf.reason);
+                f.capture_ms = bf.capture_ms;
+                f.pw_ms = bf.pw_ms;
+                MinimizeOutcome::Fallback(f)
+            } else {
+                MinimizeOutcome::Skip
+            };
+        }
+    };
     // Bounded first-frame handoff gate with a hard deadline from Hook T0. If the ghost first
     // frame is not composed in time, cancel the daemon animation and proceed natively.
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -2617,14 +2589,7 @@ unsafe fn finish_restore_event(
 ) -> Result<DoneHandles, FallbackTrace> {
     let we_cloaked = plan.we_cloaked;
     let mut cloak_diag = plan.cloak;
-    let mut handles = match begin_animation(
-        hwnd,
-        true,
-        we_cloaked,
-        false,
-        EVENT_KIND_RESTORE_BEGIN,
-        None,
-    ) {
+    let mut handles = match begin_animation(hwnd, true, we_cloaked, false) {
         Ok(h) => h,
         Err(bf) => {
             if IsWindow(hwnd) != 0 {
@@ -2673,246 +2638,6 @@ unsafe fn finish_restore_event(
 /// # Safety
 ///
 /// `hwnd` must be a valid window handle.
-unsafe fn do_zoom_before_original(hwnd: HWND, kind: u32, entry: HookEntry) -> ZoomOutcome {
-    let started = entry.instant;
-    let t0_qpc = entry.qpc;
-    TRACE_T0.with(|c| c.set(t0_qpc));
-    let tracing = trace_path().is_some();
-    let caller_pid = GetCurrentProcessId();
-    let (target_pid, _target_tid) = target_pid_tid(hwnd);
-    let role = caller_role(caller_pid, target_pid).as_str();
-    let op = if kind == EVENT_KIND_MAXIMIZE_BEGIN {
-        "maximize"
-    } else {
-        "unmaximize"
-    };
-    let fb = |decision: &'static str, reason: &'static str| {
-        make_fallback(
-            caller_pid, target_pid, hwnd, role, op, decision, reason, t0_qpc,
-        )
-    };
-    if DAEMON_HWND.load(Ordering::SeqCst) == 0 {
-        return if tracing {
-            ZoomOutcome::Fallback(fb("native", "daemon_unavailable"))
-        } else {
-            ZoomOutcome::Skip
-        };
-    }
-    let flags = control_flags();
-    if flags & (CONTROL_FLAG_PAUSED | CONTROL_FLAG_AUTO_PAUSED) != 0 {
-        let reason = if flags & CONTROL_FLAG_PAUSED != 0 {
-            "animation_paused"
-        } else {
-            "scene_auto_paused"
-        };
-        return if tracing {
-            ZoomOutcome::Fallback(fb("native", reason))
-        } else {
-            ZoomOutcome::Skip
-        };
-    }
-    if flags & CONTROL_FLAG_MAXIMIZE_DISABLED != 0 {
-        return if tracing {
-            ZoomOutcome::Fallback(fb("native", "maximize_disabled"))
-        } else {
-            ZoomOutcome::Skip
-        };
-    }
-    if flags & CONTROL_FLAG_EXCLUDE_ACTIVE != 0 && excluded_process() {
-        return if tracing {
-            ZoomOutcome::Fallback(fb("native", "app_excluded"))
-        } else {
-            ZoomOutcome::Skip
-        };
-    }
-    if !window_eligible(hwnd, false) {
-        return ZoomOutcome::Skip;
-    }
-    let zoomed = IsZoomed(hwnd) != 0;
-    if (kind == EVENT_KIND_MAXIMIZE_BEGIN && zoomed)
-        || (kind == EVENT_KIND_UNMAXIMIZE_BEGIN && !zoomed)
-    {
-        return ZoomOutcome::Skip;
-    }
-    if target_pid == 0 || target_pid != caller_pid {
-        let cancel = if target_pid != 0 {
-            cancel_target_animation(hwnd, target_pid)
-        } else {
-            CancelTrace::default()
-        };
-        return if tracing {
-            let reason = if kind == EVENT_KIND_MAXIMIZE_BEGIN {
-                "cross_process_maximize_native"
-            } else {
-                "cross_process_unmaximize_native"
-            };
-            let mut f = fb("native", reason);
-            f.cancel = cancel;
-            ZoomOutcome::Fallback(f)
-        } else {
-            ZoomOutcome::Skip
-        };
-    }
-    if !has_in_flight(hwnd) && daemon_worker_busy() {
-        return if tracing {
-            ZoomOutcome::Fallback(fb("native", "worker_busy"))
-        } else {
-            ZoomOutcome::Skip
-        };
-    }
-    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let remaining = (GATE_DEADLINE_MS - elapsed_ms).max(0.0);
-    let cancel_budget = (CANCEL_WAIT_BUDGET_MS as f64).min(remaining.max(1.0)) as u32;
-    if !acquire_in_flight(hwnd, cancel_budget.max(1)) {
-        return if tracing {
-            ZoomOutcome::Fallback(fb("native", "previous_animation_not_cancelled"))
-        } else {
-            ZoomOutcome::Skip
-        };
-    }
-    if set_attr_u32(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, 1).is_err() {
-        remove_in_flight(hwnd);
-        return if tracing {
-            ZoomOutcome::Fallback(fb("native", "transitions_set_failed"))
-        } else {
-            ZoomOutcome::Skip
-        };
-    }
-    let Some(old_ext) = get_ext_rect(hwnd) else {
-        let _ = set_attr_u32(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, 0);
-        remove_in_flight(hwnd);
-        return if tracing {
-            ZoomOutcome::Fallback(fb("native", "capture_rect_unavailable"))
-        } else {
-            ZoomOutcome::Skip
-        };
-    };
-    let old_raw = get_raw_rect(hwnd).unwrap_or(old_ext);
-    let already_cloaked = is_cloaked(hwnd).map(|v| v & 1 != 0).unwrap_or(false);
-    let mut we_cloaked = false;
-    let mut cloak_diag = CloakDiag::default();
-    if !already_cloaked {
-        cloak_diag.requested = true;
-        let a = set_cloak_checked_stats(hwnd, true);
-        cloak_diag.succeeded = a.ok;
-        cloak_diag.retries = if a.ok {
-            a.attempts.saturating_sub(1)
-        } else {
-            a.attempts
-        };
-        if !a.ok {
-            cloak_diag.uncloak_requested = true;
-            let (uok, uattempts, uhr) = uncloak_verified(hwnd, 2);
-            log_cloak_fallback(&mut cloak_diag, uok, uattempts, uhr, hwnd);
-            let reason = if a.hr == -1 {
-                "cloak_not_verified"
-            } else {
-                "cloak_set_failed"
-            };
-            if cloak_diag.fallback_reason.is_empty() {
-                cloak_diag.fallback_reason = reason;
-            }
-            let _ = set_attr_u32(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, 0);
-            remove_in_flight(hwnd);
-            return if tracing {
-                let mut f = fb("native", reason);
-                f.cloak = cloak_diag;
-                ZoomOutcome::Fallback(f)
-            } else {
-                ZoomOutcome::Skip
-            };
-        }
-        we_cloaked = true;
-    }
-    ZoomOutcome::Animate(ZoomAnimate {
-        kind,
-        we_cloaked,
-        old_ext,
-        old_raw,
-        start: HookStartInfo {
-            caller_pid,
-            target_pid,
-            role,
-            t0_qpc,
-        },
-        orig_start_qpc: 0,
-        cloak: cloak_diag,
-    })
-}
-
-/// # Safety
-///
-/// `hwnd` must be a valid window handle.
-#[allow(clippy::result_large_err)]
-unsafe fn finish_zoom_event(
-    hwnd: HWND,
-    plan: ZoomAnimate,
-    api_enter_qpc: i64,
-    api_return_qpc: i64,
-) -> Result<DoneHandles, FallbackTrace> {
-    let we_cloaked = plan.we_cloaked;
-    let mut cloak_diag = plan.cloak;
-    let op = if plan.kind == EVENT_KIND_MAXIMIZE_BEGIN {
-        "maximize"
-    } else {
-        "unmaximize"
-    };
-    let mut handles = match begin_animation(
-        hwnd,
-        true,
-        we_cloaked,
-        false,
-        plan.kind,
-        Some((plan.old_ext, plan.old_raw)),
-    ) {
-        Ok(h) => h,
-        Err(bf) => {
-            if IsWindow(hwnd) != 0 {
-                if we_cloaked {
-                    cloak_diag.uncloak_requested = true;
-                    let (ok, attempts, hr) = uncloak_verified(hwnd, 2);
-                    log_cloak_fallback(&mut cloak_diag, ok, attempts, hr, hwnd);
-                }
-                let _ = set_attr_u32(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, 0);
-            }
-            remove_in_flight(hwnd);
-            let mut f = make_fallback(
-                plan.start.caller_pid,
-                plan.start.target_pid,
-                hwnd,
-                plan.start.role,
-                op,
-                "native",
-                bf.reason,
-                plan.start.t0_qpc,
-            );
-            f.api_enter_qpc = api_enter_qpc;
-            f.api_return_qpc = api_return_qpc;
-            f.cloak = cloak_diag;
-            f.capture_ms = bf.capture_ms;
-            f.pw_ms = bf.pw_ms;
-            return Err(f);
-        }
-    };
-    handles.caller_pid = plan.start.caller_pid;
-    handles.target_pid = plan.start.target_pid;
-    handles.role = plan.start.role;
-    handles.trace[0] = plan.start.t0_qpc;
-    handles.orig_start_qpc = api_enter_qpc;
-    handles.trace[4] = api_return_qpc;
-    handles.cloak = cloak_diag;
-    handles.decision = "animate";
-    handles.reason = if we_cloaked {
-        "cloaked_zoom"
-    } else {
-        "already_cloaked_zoom"
-    };
-    Ok(handles)
-}
-
-/// # Safety
-///
-/// `hwnd` must be a valid window handle.
 unsafe fn abort_restore_before_original(hwnd: HWND, we_cloaked: bool) {
     if IsWindow(hwnd) != 0 {
         if we_cloaked {
@@ -2951,48 +2676,11 @@ unsafe fn dispatch_show_call(hwnd: HWND, cmd: i32, orig: ShowWindowFn) -> Bool {
     let mut handled_restore = false;
     let is_min_cmd = cmd == SW_MINIMIZE || cmd == SW_SHOWMINIMIZED || cmd == SW_SHOWMINNOACTIVE;
     let is_rest_iconic = (cmd == SW_RESTORE || cmd == SW_SHOWNORMAL) && IsIconic(hwnd) != 0;
-    let zoom_kind = if cmd == SW_MAXIMIZE {
-        Some(EVENT_KIND_MAXIMIZE_BEGIN)
-    } else if (cmd == SW_RESTORE || cmd == SW_SHOWNORMAL) && !is_rest_iconic && IsZoomed(hwnd) != 0
-    {
-        Some(EVENT_KIND_UNMAXIMIZE_BEGIN)
-    } else {
-        None
-    };
     if is_min_cmd {
         match do_minimize_before_original(hwnd, entry) {
             MinimizeOutcome::Animate(h) => cleanup = Some(*h),
             MinimizeOutcome::Fallback(f) => fallback = Some(f),
             MinimizeOutcome::Skip => {}
-        }
-    } else if let Some(kind) = zoom_kind {
-        match do_zoom_before_original(hwnd, kind, entry) {
-            ZoomOutcome::Animate(plan) => {
-                let we_cloaked = plan.we_cloaked;
-                api_enter = trace_qpc();
-                res = orig(hwnd, cmd);
-                api_return = trace_qpc();
-                match finish_zoom_event(hwnd, plan, api_enter, api_return) {
-                    Ok(handles) => {
-                        let slot = Arc::new(AtomicI64::new(0));
-                        start_cleanup(hwnd, true, we_cloaked, handles, Arc::clone(&slot));
-                        cleanup_slot = Some(slot);
-                    }
-                    Err(f) => fallback = Some(f),
-                }
-                handled_restore = true;
-            }
-            ZoomOutcome::Fallback(mut f) => {
-                api_enter = trace_qpc();
-                res = orig(hwnd, cmd);
-                api_return = trace_qpc();
-                f.t0_qpc = entry.qpc;
-                f.api_enter_qpc = api_enter;
-                f.api_return_qpc = api_return;
-                fallback = Some(f);
-                handled_restore = true;
-            }
-            ZoomOutcome::Skip => {}
         }
     } else if is_rest_iconic {
         match do_restore_before_original(hwnd, entry) {
@@ -3095,17 +2783,7 @@ unsafe extern "system" fn set_window_placement_hook(
         || cmd == SW_SHOWMINNOACTIVE as u32;
     let is_rest_iconic =
         (cmd == SW_RESTORE as u32 || cmd == SW_SHOWNORMAL as u32) && IsIconic(hwnd) != 0;
-    let zoom_kind = if cmd == SW_MAXIMIZE as u32 {
-        Some(EVENT_KIND_MAXIMIZE_BEGIN)
-    } else if (cmd == SW_RESTORE as u32 || cmd == SW_SHOWNORMAL as u32)
-        && !is_rest_iconic
-        && IsZoomed(hwnd) != 0
-    {
-        Some(EVENT_KIND_UNMAXIMIZE_BEGIN)
-    } else {
-        None
-    };
-    if !is_min && !is_rest_iconic && zoom_kind.is_none() {
+    if !is_min && !is_rest_iconic {
         return orig(hwnd, lp);
     }
     let entry = HookEntry::capture();
@@ -3125,35 +2803,6 @@ unsafe extern "system" fn set_window_placement_hook(
             MinimizeOutcome::Animate(h) => cleanup = Some(*h),
             MinimizeOutcome::Fallback(f) => fallback = Some(f),
             MinimizeOutcome::Skip => {}
-        }
-    } else if let Some(kind) = zoom_kind {
-        match do_zoom_before_original(hwnd, kind, entry) {
-            ZoomOutcome::Animate(plan) => {
-                let we_cloaked = plan.we_cloaked;
-                api_enter = trace_qpc();
-                res = orig(hwnd, lp);
-                api_return = trace_qpc();
-                match finish_zoom_event(hwnd, plan, api_enter, api_return) {
-                    Ok(handles) => {
-                        let slot = Arc::new(AtomicI64::new(0));
-                        start_cleanup(hwnd, true, we_cloaked, handles, Arc::clone(&slot));
-                        cleanup_slot = Some(slot);
-                    }
-                    Err(f) => fallback = Some(f),
-                }
-                handled_restore = true;
-            }
-            ZoomOutcome::Fallback(mut f) => {
-                api_enter = trace_qpc();
-                res = orig(hwnd, lp);
-                api_return = trace_qpc();
-                f.t0_qpc = entry.qpc;
-                f.api_enter_qpc = api_enter;
-                f.api_return_qpc = api_return;
-                fallback = Some(f);
-                handled_restore = true;
-            }
-            ZoomOutcome::Skip => {}
         }
     } else {
         match do_restore_before_original(hwnd, entry) {
@@ -3288,14 +2937,7 @@ unsafe extern "system" fn def_window_proc_hook(
     let sc = (wparam & 0xFFF0) as u32;
     let is_min = sc == SC_MINIMIZE;
     let is_rest_iconic = sc == SC_RESTORE && IsIconic(hwnd) != 0;
-    let zoom_kind = if sc == SC_MAXIMIZE {
-        Some(EVENT_KIND_MAXIMIZE_BEGIN)
-    } else if sc == SC_RESTORE && !is_rest_iconic && IsZoomed(hwnd) != 0 {
-        Some(EVENT_KIND_UNMAXIMIZE_BEGIN)
-    } else {
-        None
-    };
-    if !is_min && !is_rest_iconic && zoom_kind.is_none() {
+    if !is_min && !is_rest_iconic {
         return orig(hwnd, msg, wparam, lparam);
     }
     let entry = HookEntry::capture();
@@ -3315,35 +2957,6 @@ unsafe extern "system" fn def_window_proc_hook(
             MinimizeOutcome::Animate(h) => cleanup = Some(*h),
             MinimizeOutcome::Fallback(f) => fallback = Some(f),
             MinimizeOutcome::Skip => {}
-        }
-    } else if let Some(kind) = zoom_kind {
-        match do_zoom_before_original(hwnd, kind, entry) {
-            ZoomOutcome::Animate(plan) => {
-                let we_cloaked = plan.we_cloaked;
-                api_enter = trace_qpc();
-                res = orig(hwnd, msg, wparam, lparam);
-                api_return = trace_qpc();
-                match finish_zoom_event(hwnd, plan, api_enter, api_return) {
-                    Ok(handles) => {
-                        let slot = Arc::new(AtomicI64::new(0));
-                        start_cleanup(hwnd, true, we_cloaked, handles, Arc::clone(&slot));
-                        cleanup_slot = Some(slot);
-                    }
-                    Err(f) => fallback = Some(f),
-                }
-                handled_restore = true;
-            }
-            ZoomOutcome::Fallback(mut f) => {
-                api_enter = trace_qpc();
-                res = orig(hwnd, msg, wparam, lparam);
-                api_return = trace_qpc();
-                f.t0_qpc = entry.qpc;
-                f.api_enter_qpc = api_enter;
-                f.api_return_qpc = api_return;
-                fallback = Some(f);
-                handled_restore = true;
-            }
-            ZoomOutcome::Skip => {}
         }
     } else {
         match do_restore_before_original(hwnd, entry) {

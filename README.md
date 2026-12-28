@@ -1,131 +1,215 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo/genie-logo-white.svg">
-    <img src="assets/logo/genie-lockup.png" alt="Genie — Lumen Dock" height="72">
+    <img src="assets/logo/genie-lockup.png" alt="Lumen Dock" height="72">
   </picture>
 </p>
 
 <h1 align="center">Lumen Dock</h1>
 
-> Windows 桌面窗口最小化 / 恢复 Genie 动画引擎 —— 纯 Rust 原生实现，不依赖 WebView2、不常驻 GPU 设备，按需捕获、按需渲染、动画结束后立即释放临时资源。
+<p align="center">
+  A lightweight Rust-native Genie-style minimize / restore animation engine for Windows 10/11 x64.
+  <br>
+  纯 Rust 原生的 Windows 桌面窗口 Genie 动画引擎：CPU 软件光栅、无 WebView2、无常驻 GPU 设备、按需捕获与释放。
+</p>
 
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?logo=windows&logoColor=white)](#环境要求)
-[![Rust](https://img.shields.io/badge/Rust-2021%20edition-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Status](https://img.shields.io/badge/status-P2--C%20CONDITIONAL%20PASS-yellow)](#项目状态)
+<p align="center">
+  <a href="#requirements"><img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?logo=windows&logoColor=white"></a>
+  <a href="https://www.rust-lang.org/"><img alt="Rust" src="https://img.shields.io/badge/Rust-2021%20edition-orange?logo=rust&logoColor=white"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-green"></a>
+  <a href="https://github.com/SorenLorn/Genie/releases/tag/v0.1.1"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.1-blue"></a>
+</p>
 
-**仓库：** [SorenLorn/Genie](https://github.com/SorenLorn/Genie)
-
----
-
-## 目录
-
-- [项目简介](#项目简介)
-- [核心特性](#核心特性)
-- [系统架构](#系统架构)
-- [仓库结构](#仓库结构)
-- [环境要求](#环境要求)
-- [构建](#构建)
-- [使用](#使用)
-- [测试与验证](#测试与验证)
-- [性能与资源](#性能与资源)
-- [文档](#文档)
-- [项目状态](#项目状态)
-- [品牌与 Logo](#品牌与-logo)
-- [贡献](#贡献)
-- [许可证](#许可证)
+**Repository:** [SorenLorn/Genie](https://github.com/SorenLorn/Genie) · **Latest release:** [v0.1.1](https://github.com/SorenLorn/Genie/releases/tag/v0.1.1) · **Documentation:** [docs/README.md](docs/README.md)
 
 ---
 
-## 项目简介
+## Contents
 
-**Lumen Dock** 为 Windows 桌面带来类似 macOS 的「Genie」最小化 / 恢复动画：
+- [Introduction](#introduction)
+- [Demo](#demo)
+- [Features](#features)
+- [Architecture](#architecture)
+- [Tech Stack](#tech-stack)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Build From Source](#build-from-source)
+- [Performance & Resource Usage](#performance--resource-usage)
+- [Limitations & Project Status](#limitations--project-status)
+- [Documentation](#documentation)
+- [Contributing](#contributing)
+- [License](#license)
 
-- 通过注入目标进程的 Hook DLL，在窗口最小化/恢复时捕获窗口画面并同步交接给守护进程；
-- 守护进程以 CPU 光栅器将窗口画面按 Genie 网格变形绘制到分层幽灵窗口（`UpdateLayeredWindow`），并驱动 60Hz 动画；
-- 任务栏图标位置由独立的短生命周期 **UIA Helper** 进程解析（AppId 优先的唯一性匹配），守护进程本身**不直接依赖 UIA / COM Runtime**。
+## Introduction
 
-设计目标：严格的行为安全边界、可预测的资源生命周期，以及稳定的空闲资源占用。
+Lumen Dock brings a macOS-like **Genie** window transition to Windows: when a window owned by a hooked process is minimized or restored, the window content contracts into or grows out of its taskbar button using a warped layered "Ghost" window. Maximize and un-maximize are intentionally left native (no animation).
 
-## 核心特性
+What makes it different from a generic window-animation utility:
 
-- **最小化 / 恢复 Genie 动画**：Hook 在应用最小化时直接写入共享内存快照，恢复时由守护进程 `PrintWindow` 重捕获，默认动画时长 350ms。
-- **纯 CPU 渲染（R0 路线）**：无 D3D11 / DirectComposition 常驻设备，无 WebView2；稳态动画期间 CPU 光栅占主导，提交通过 `UpdateLayeredWindow` 完成。
-- **字节级一致的渲染器**：CPU-1 光栅优化（边方程精确预计算、对齐 `u32` 像素搬运、bbox 局部清屏）与原参考实现逐字节一致。
-- **隔离的 UIA 任务栏定位**：`lumen-uia-helper.exe` 一次性进程 + 裸管道 LDUH v1 帧协议，AppId → 标题 → 进程 stem 三层唯一性匹配，失败安全（`Ambiguous` / `Unresolved` 不产生 `target_x`）。
-- **资源预算控制**：空闲稳态句柄、线程、Private Bytes、Private Working Set、CPU 均满足 P0 预算（见[性能与资源](#性能与资源)）。
-- **安全与回收**：每请求独立 Job Object（`KILL_ON_JOB_CLOSE` + `ActiveProcessLimit=1`）、2s 硬超时、PID + 创建时间身份校验、失败回滚与 cloak 恢复。
-- **系统托盘与完整设置**：右键菜单按系统 UI 语言提供「启用动画」「重启动态交互」「动画设置」（最小化/恢复/最大化还原动画开关、200/300/350/500/700ms 时长、排除当前应用、清空排除列表）、「动态场景」（全屏应用、节电模式、远程桌面、开始菜单/搜索/任务视图、最大化窗口时自动暂停）、「诊断日志」「开机自启」「提示和技巧」「关于 / 状态」「退出 Lumen Dock」。Explorer 重启（`TaskbarCreated`）后自动恢复托盘图标并重新注入 Hook。安装器、快捷方式与开机自启通过无控制台的 `lumen-launch.exe` 在后台启动（`daemon --inject-explorer --auto-inject`），不弹出命令行窗口。
-- **轻量级兜底与配置**：托盘开关通过共享控制块（`Local\\LumenDockControl`，约 1KB，含暂停/方向/诊断/自动暂停标志与 UTF-16 排除列表）通知已注入 Hook，暂停时 Hook 直接走原生窗口操作（无 gate 等待）；设置持久化在 `%LOCALAPPDATA%\\Lumen Dock\\config.ini`，诊断日志写入同目录 `trace.log`。重启动态交互会取消在途动画、清空快照/UIA 缓存并重新注入 Explorer/前台应用；任何异常仍保证原生最小化/恢复不失效。
-- **自动注入应用**：`--auto-inject` 通过前台窗口事件（`SetWinEventHook`）自动将 `lumen_hook.dll` 注入到前台应用进程并预热 UIA 目标缓存，普通窗口最小化/恢复也能自动播放 Genie 动画。
-- **最大化 / 还原缩放动画**：拦截进程内 `SW_MAXIMIZE` / `SC_MAXIMIZE` 与最大化窗口的 `SW_RESTORE`，以 DWM cloak 隐藏真实窗口，CPU 光栅 Ghost 从旧矩形缩放到新矩形后 uncloak；跨进程调用仍原生降级以保证 Explorer 稳定。
+- **Rust-native, no heavy runtime.** No WebView2, no XAML, no persistent D3D11/DirectComposition device. All rendering is a small CPU software rasterizer that uses AVX2 when available.
+- **Process isolation by design.** The injected Hook DLL does only bounded work on the window UI thread (snapshot capture, DWM cloak handshake, first-frame gate, cleanup). Rendering, scheduling and UIA lookups live in `lumendockd.exe`.
+- **Fail-safe by default.** Every animated path has a bounded budget and an explicit native fallback. If the daemon is missing, the budget is exhausted, or DWM cloak cannot be verified, the original `ShowWindow` / `SetWindowPlacement` / `DefWindowProcW` call proceeds unchanged.
+- **Out of scope by design.** Taskbar translucency / acrylic (TranslucentTB territory) and GPU rendering are intentionally not part of this project.
 
-## 系统架构
+## Demo
+
+No GIF or screen recording is committed to the repository yet. Brand assets only exist under [`assets/logo/`](assets/logo/).
+
+Recommended captures to add here once recorded on a clean VM (do not use mocked frames):
+
+1. Title-bar minimize and restore of a normal Win32 / WinUI / Electron app (60 fps, 1080p).
+2. Tray menu overview (pause/resume, animation settings, dynamic scenes).
+3. Duration / direction switches and exclusion list in action.
+
+## Features
+
+| Feature | State | Notes |
+| :--- | :--- | :--- |
+| Genie-style minimize / restore animation | Implemented | Uses in-process Hook snapshot for minimize; daemon `PrintWindow` capture for restore cache misses. Default 350 ms. Maximize / un-maximize stay native (no animation). |
+| Rust-native Windows integration | Implemented | MinHook detours on `ShowWindow`, `ShowWindowAsync`, `SetWindowPlacement`, `DefWindowProcW`, `CloseWindow`. |
+| CPU software rasterizer + layered Ghost window | Implemented | Edge-equation Genie mesh with scanline span clipping, aligned `u32`/AVX2 pixel copies, bbox clearing, horizontal-band parallel rendering for large canvases, `UpdateLayeredWindow`; no GPU device or WebView2. |
+| Hook / daemon separation with shared memory IPC | Implemented | Named shared-memory snapshot + named events + registered window messages; protocol version checked. |
+| Isolated UI Automation helper | Implemented | `lumen-uia-helper.exe` one-shot process with Job Object, named-pipe protocol v2 (56-byte request / 136-byte response), 2 s hard timeout, AppId-first unique taskbar matching; no `InvokePattern`. |
+| Automatic injection and UIA pre-warm | Implemented | `--auto-inject` uses `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` to inject foreground apps and pre-warm the taskbar target cache. |
+| Tray controls and persistent settings | Implemented (v0.1.1) | Pause/resume, restart dynamic interaction, animation duration (200/300/350/500/700 ms), minimize/restore switches, exclude app list, dynamic scene auto-pause, diagnostic log, autostart, tips, about/status. Stored in `%LOCALAPPDATA%\Lumen Dock\config.ini`. |
+| Dynamic scene auto-pause | Implemented (v0.1.1) | Fullscreen app, battery saver, remote session, Start/Search/Task View open, optional maximized-window pause. |
+| Launcher, installer, bilingual UI | Implemented | `lumen-launch.exe` starts the daemon without a console window; Inno Setup 6 installer auto-selects Simplified Chinese or English from the Windows UI language. |
+| Cross-process minimize / restore animation | Not implemented by design | Taskbar clicks, `Win+D` / `Win+M` and external-process calls fall back to native to avoid blocking Explorer; cross-process Restore also cancels an in-flight Ghost. Maximize / un-maximize are native in all cases. |
+| Taskbar appearance (clear / acrylic / blur) | Out of scope | Deliberately excluded to keep the project focused and lightweight. |
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    App[目标应用窗口] -- "ShowWindow / SetWindowPlacement / CloseWindow<br/>Hook (lumen_hook.dll)" --> Hook
-    Hook -- "共享内存快照 + 事件" --> Daemon[lumendockd.exe]
-    Daemon -- "capture / 重捕获" --> App
-    Daemon -- "UIA 查询请求 (LDUH v1)" --> Scheduler[uia_scheduler]
-    Scheduler -- "Job Object + 管道 IPC" --> Helper[lumen-uia-helper.exe]
-    Helper -- "AppId 优先唯一性解析" --> Taskbar[Shell_TrayWnd]
-    Helper -- "target_x / button_rect" --> Scheduler
-    Daemon -- "CPU 光栅 + UpdateLayeredWindow" --> Ghost[分层幽灵窗口]
-    Daemon -- "uncloak / 恢复 transitions / done" --> Hook
+    App["Target application process"]
+    Hook["lumen_hook.dll<br/>(MinHook detours)"]
+    DM["lumendockd.exe<br/>UI thread + animation worker"]
+    SM["Shared memory snapshot<br/>+ named events + messages"]
+    CB["Local LumenDockControl<br/>(runtime switches)"]
+    Raster["CPU Genie rasterizer"]
+    Ghost["Layered Ghost window<br/>(UpdateLayeredWindow)"]
+    UiaSch["uia_scheduler"]
+    Helper["lumen-uia-helper.exe<br/>(one-shot, Job Object)"]
+    Tray["Shell_TrayWnd<br/>(taskbar)"]
+    Launch["lumen-launch.exe"]
+    Setup["LumenDock-Setup-*.exe<br/>(Inno Setup)"]
+
+    App -->|"ShowWindow / SetWindowPlacement / DefWindowProcW"| Hook
+    Hook -->|"DWM cloak / uncloak handshake"| App
+    Hook <-->|"snapshot, capture_ready, first_frame, done"| SM
+    SM <--> DM
+    DM -->|"runtime flags, duration, exclude list"| CB
+    Hook -->|"read-only flags"| CB
+    DM --> Raster
+    Raster --> Ghost
+    Ghost -->|"DWM composition"| App
+    DM --> UiaSch
+    UiaSch -->|"pipe IPC + Job Object, 2 s timeout"| Helper
+    Helper -->|"read-only UIA lookup"| Tray
+    Launch -->|"daemon --inject-explorer --auto-inject"| DM
+    Setup -.->|"installs binaries"| Launch
 ```
 
-**进程与职责：**
+**Processes and modules**
 
-| 进程 / 模块 | 说明 |
+| Component | Responsibility |
 | :--- | :--- |
-| `lumendockd.exe` | 守护进程：消息循环、快照管理、CPU 光栅渲染、任务栏目标缓存与调度、回滚与退出清理。 |
-| `lumen_hook.dll` | 注入目标进程的 Hook DLL：挂钩窗口显示/位置/关闭/消息函数，cloak/uncloak 握手与共享内存快照写入。 |
-| `lumen-uia-helper.exe` | 独立一次性 UIA Helper：短生命周期 COM/UIA 查询，只读定位任务栏按钮，不调用 InvokePattern，不执行点击/窗口操作。 |
-| `lumen-launch.exe` | GUI 子系统隐藏启动器：以 `CREATE_NO_WINDOW` 在后台启动同目录 `lumendockd.exe daemon --inject-explorer --auto-inject`（stdio 重定向到 NUL），供快捷方式与开机自启使用。 |
-| `lumen-test-app.exe` | 测试用标准 Win32 窗口，用于 E2E 与资源验证。 |
+| `lumendockd.exe` | Daemon: hidden message window, tray icon and settings, event queue, single animation worker, snapshot cache, CPU rasterizer, taskbar target cache, UIA scheduler, cleanup and rollback. |
+| `lumen_hook.dll` | Injected into target apps (and Explorer): intercepts show/placement/message/close APIs, captures minimize snapshots directly into shared memory, performs DWM cloak/uncloak with readback verification, gates the minimize handoff until the first frame is presented, and cancels stale animations on cross-process operations. |
+| `lumen-uia-helper.exe` | Short-lived UIA query process: locates the matching taskbar button by AppId → title → process stem; never invokes buttons. |
+| `lumen-launch.exe` | GUI-subsystem launcher: spawns `lumendockd.exe daemon --inject-explorer --auto-inject` with `CREATE_NO_WINDOW`. Used by shortcuts, installer post-install and autostart. |
+| `lumen-test-app.exe` | Standard Win32 test window used by the automated suites. |
 
-## 仓库结构
+**Key safety mechanisms**
 
-```text
-.
-├── Cargo.toml                     # Rust workspace
-├── assets/
-│   └── logo/                      # 定稿 Logo、图标与品牌资产
-├── crates/
-│   ├── daemon/                    # lumendockd：守护进程 + 渲染器 + 快照调度
-│   ├── hook/                      # lumen-hook：注入 DLL
-│   ├── protocol/                  # lumen-protocol：快照头 / IPC 基础类型
-│   ├── geometry/                  # lumen-geometry：Genie 网格几何
-│   ├── uia-helper/                # lumen-uia-helper：隔离的 UIA 查询进程
-│   ├── uia-helper-protocol/       # LDUH v1 帧协议与校验
-│   ├── launcher/                  # lumen-launch：无控制台隐藏启动器
-│   └── test-app/                  # lumen-test-app：测试窗口
-├── docs/                          # 各阶段设计、预算、实验与验收报告
-├── experiments/                   # 历史 Spike 实验（DComp、UIA Helper 等）
-├── scripts/                       # E2E、资源、捕获、崩溃等自动化脚本
-└── README.md
-```
+- **Minimize gate:** the Hook waits up to 70 ms from entry for `first_frame_event`, which the daemon signals only after `DwmFlush() == S_OK`. On timeout it cancels the Ghost (cloaking it immediately) and falls back to native minimize. This deadline was raised from 34 ms on 2026-12-28 to stop real windows from frequently falling back; see [Performance & Resource Usage](#performance--resource-usage) for the P0 50 ms tradeoff.
+- **Capture budgets:** `CAPTURE_PRE_BUDGET_MS = 10 ms` before `PrintWindow` and `CAPTURE_BUDGET_MS = 45 ms` overall (raised from 6 / 18 ms on 2026-12-28); over-budget captures are cancelled and fall back natively.
+- **Cloak/uncloak handshake:** restore cloaks the real window before calling the original API; teardown uncloaks only after readback confirms `DWMWA_CLOAKED == 0`, with bounded retries and an explicit failure signal.
+- **Cancellation identity:** cross-process operations identify the target by HWND, owner PID, process creation time and per-window generation, then cancel both the direct cancel event and the daemon Ghost.
+- **Bounded cleanup:** the cleanup thread waits on events while also watching the daemon process handle, so a dead daemon cannot leave the UI thread blocked.
 
-## 环境要求
+For a deeper walkthrough see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-- **操作系统**：Windows 10 / 11 x64（当前验收环境为 Windows 11，单屏 1920×1080 @ 96 DPI）
-- **Rust 工具链**：稳定版 Rust，edition 2021，Windows MSVC 目标
-- **脚本运行**：Python 3.10+（仅用于 `scripts/` 下的自动化测试与采样）
-- 无需 WebView2、无需 GPU 设备
+## Tech Stack
 
-## 构建
+- **Language:** Rust (edition 2021, Windows MSVC target)
+- **Windows APIs:** `windows-sys` 0.101, `minhook`
+- **Inter-process communication:** named shared memory, Win32 events, `PostMessage` / registered window messages, named pipe (UIA helper)
+- **Rendering:** CPU software rasterizer (scalar + AVX2) into GDI DIB, presented via `UpdateLayeredWindow`
+- **Automation:** UI Automation (isolated helper only), WinEvent hooks
+- **Packaging:** Inno Setup 6 (`installer/LumenDock.iss`), GitHub Actions `release.yml` (tag-triggered zip), Python 3 scripts for E2E/latency/resource verification
+
+## Requirements
+
+- **OS:** Windows 10 / 11 x64 (`MinVersion=10.0` in the installer). Automated verification was done on Windows 11 build 26300, single 1920×1080 display; the latest host ran at 180 Hz and 125% system scaling for some tests (see [Performance](#performance--resource-usage)).
+- **Architecture:** x86-64 (the Hook is a 64-bit DLL; 32-bit applications are not supported).
+- **Rust toolchain:** stable Rust with the `x86_64-pc-windows-msvc` target, plus Windows SDK `rc.exe` for embedding the app icon during the build.
+- **Python:** 3.10+ (`psutil` for the resource scripts) — only needed for automated tests and sampling, not at runtime.
+- **Inno Setup 6** — only needed to build the installer.
+- **Privileges:** the installer defaults to per-user installation (`PrivilegesRequired=lowest`); admin is optional. Elevated or protected windows are not verified and are expected to be limited by Windows UIPI.
+- **Runtime:** requires an interactive desktop session (not a service); no WebView2 or GPU device is required.
+
+## Installation
+
+Prebuilt binaries are published on GitHub Releases:
+
+- [v0.1.1 Release](https://github.com/SorenLorn/Genie/releases/tag/v0.1.1)
+  - `LumenDock-Setup-0.1.1-x64.exe` — installer (recommended)
+  - `LumenDock-Setup-0.1.1-x64.exe.sha256`
+  - `LumenDock-v0.1.1-windows-x64.zip` — portable binaries + README/LICENSE
+  - `LumenDock-v0.1.1-windows-x64.zip.sha256`
+
+### Installer
+
+1. If an older Lumen Dock is running, right-click its tray icon and choose **Exit Lumen Dock** (an old injected `lumen_hook.dll` can stay loaded in Explorer until Explorer restarts).
+2. Run `LumenDock-Setup-0.1.1-x64.exe`. The wizard selects Simplified Chinese or English from the Windows UI language.
+3. Optional installer tasks: create a desktop shortcut; start with Windows (writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Lumen Dock` pointing to `lumen-launch.exe`).
+4. Leave "Launch Lumen Dock" checked, or start it later from the Start Menu. `lumen-launch.exe` runs `lumendockd.exe daemon --inject-explorer --auto-inject` without a console window.
+
+### How animation is triggered
+
+- Click the **title-bar minimize button** on a hooked app (normal Win32 / WinUI / Electron top-level windows) for the Genie minimize animation; click the taskbar button or restore to play the restore animation.
+- **Maximize / un-maximize is native:** `SW_MAXIMIZE` / `SC_MAXIMIZE` and maximized `SW_RESTORE` / `SC_RESTORE` do not animate.
+- **Not animated by design:** clicking the taskbar icon to minimize, `Win+D` / `Win+M`, and other cross-process calls stay native (see [Limitations](#limitations--project-status)).
+- The first time an app becomes foreground after launch, the Hook is injected and its taskbar target is pre-warmed (typically 150–300 ms).
+
+### Tray menu
+
+Right-click the Genie tray icon:
+
+- **Enable animations** — pause/resume all animations; when paused the Hook returns to native window operations immediately.
+- **Restart animations** — cancels in-flight animation, clears caches, re-injects Explorer and the foreground app, and re-enables animations.
+- **Animation settings** — minimize / restore animation toggles, duration (200/300/350/500/700 ms), exclude current app, clear excluded apps.
+- **Dynamic scenes** — pause for fullscreen apps, battery saver, remote desktop, Start/Search/Task View, maximized windows (off by default).
+- **Diagnostic log** — writes `%LOCALAPPDATA%\Lumen Dock\trace.log` from daemon and Hook.
+- **Start with Windows**, **Tips & tricks**, **About / Status**, **Exit Lumen Dock**.
+
+Settings are stored in `%LOCALAPPDATA%\Lumen Dock\config.ini`; CLI overrides `LUMEN_CONFIG_FILE`, `LUMEN_TRACE_FILE` and `LUMEN_DIAG_FILE` are supported for testing.
+
+### Exit and uninstall
+
+- Exit: tray menu → **Exit Lumen Dock** (removes the tray icon and closes the daemon; injected processes keep the DLL loaded until they exit).
+- Uninstall: Windows Settings → Apps → Lumen Dock, or the Start Menu uninstall shortcut. Remove the `%LOCALAPPDATA%\Lumen Dock` folder if you also want to delete settings and logs.
+
+See [docs/INSTALLATION.md](docs/INSTALLATION.md) for the full guide and [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) if animations do not appear.
+
+## Build From Source
+
+All commands are PowerShell from the repository root unless noted. Verified with stable Rust on Windows 11 x64.
 
 ```powershell
-# 构建全部 Release 产物
+# Static checks and unit tests
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# Release build (all workspace binaries)
 cargo build --release --workspace
 ```
 
-> 构建需 Windows SDK 的 `rc.exe` 以将 `assets/logo/genie.ico` 嵌入 `lumendockd.exe`（`crates/daemon/build.rs` 自动定位，无需额外 Cargo 依赖）。
+Release outputs in `target/release/`:
 
-产物位于 `target/release/`：
-
-| 产物 | 对应 crate |
+| Artifact | Crate |
 | :--- | :--- |
 | `lumendockd.exe` | `crates/daemon` |
 | `lumen_hook.dll` | `crates/hook` |
@@ -133,138 +217,178 @@ cargo build --release --workspace
 | `lumen-launch.exe` | `crates/launcher` |
 | `lumen-test-app.exe` | `crates/test-app` |
 
-### 制作安装程序
+The build invokes Windows SDK `rc.exe` from `crates/daemon/build.rs` to embed `assets/logo/genie.ico` (resource ID 1) and `assets/logo/genie-tray.ico` (resource ID 2).
 
-仓库提供 [installer/LumenDock.iss](installer/LumenDock.iss)（Inno Setup 6）。先完成上面的 Release 构建，再执行：
+### Building the installer
 
 ```powershell
-# 需要安装 Inno Setup 6（https://jrsoftware.org/isdl.php）
+# Requires Inno Setup 6 (https://jrsoftware.org/isdl.php)
 ISCC.exe installer\LumenDock.iss
-# 输出：target\installer\output\LumenDock-Setup-0.1.1-x64.exe
+# Output: target\installer\output\LumenDock-Setup-0.1.1-x64.exe
 ```
 
-安装程序默认按当前用户安装（无需管理员），可选所有用户、桌面快捷方式与开机自启；快捷方式、安装后启动与开机自启均通过 `lumen-launch.exe` 在后台启动守护进程（不弹出控制台窗口，仅显示托盘图标），并包含 `Lumen Test App` 快捷方式与卸载程序。安装向导支持简体中文 / English，自动识别系统 UI 语言（中文系统默认简体中文，其他默认 English）。
+The GitHub Actions workflow `.github/workflows/release.yml` runs on `v*` tags, builds the release binaries and attaches `LumenDock-<tag>-windows-x64.zip` plus its `.sha256` to the GitHub Release. The Inno Setup installer is built locally and uploaded separately (as done for v0.1.1).
 
-## 使用
-
-`lumendockd.exe` 提供以下子命令（`--help` 查看完整用法）：
-
-```text
-probe
-capture-test --hwnd 0x... | --title <title> | --class <class> [--iters N] [--out file.bmp]
-uia-test     --hwnd 0x... | --title <title> | --class <class>
-inject       --pid <pid> | --explorer | --foreground --dll <path>
-daemon       [--inject-explorer] [--inject-pid <pid>]... [--auto-inject] [--hook-dll <path>]
-             [--duration-ms N] [--tiles N] [--metrics <csv>] [--g2]
-```
-
-**示例：**
+### Running locally and tests
 
 ```powershell
-# 查看当前环境诊断信息
+# Environment probe
 .\target\release\lumendockd.exe probe
 
-# 直接测试真实任务栏目标定位（经独立 UIA Helper）
+# Taskbar target lookup through the isolated UIA helper
 .\target\release\lumendockd.exe uia-test --class Shell_TrayWnd
 
-# 启动守护进程并注入指定测试窗口
-.\target\release\lumendockd.exe daemon --inject-pid <PID> --hook-dll .\target\release\lumen_hook.dll
-
-# 注入 Explorer 以跟踪任务栏窗口
-.\target\release\lumendockd.exe daemon --inject-explorer --hook-dll .\target\release\lumen_hook.dll
-
-# 推荐用法：注入 Explorer，并自动注入前台应用（普通应用最小化/恢复即可动画）
+# Start daemon with Explorer injection and foreground auto-inject
 .\target\release\lumendockd.exe daemon --inject-explorer --auto-inject --hook-dll .\target\release\lumen_hook.dll
+
+# Hidden launcher (same defaults as shortcuts)
+.\target\release\lumen-launch.exe
 ```
 
-`lumen-uia-helper.exe` 通常由守护进程通过管道调度：无参数时进入协议模式，读取一个 56 字节请求、输出一个 136 字节响应后退出；也提供 `uia-test` 手动诊断子命令。
+Automated suites require an interactive desktop session; see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the full list (`scripts/p1_p2_features_test.py`, `scripts/fallback_controls_test.py`, `scripts/remediation_regression_test.py`, `scripts/anim_cross_process_test.py`, `scripts/resource_formal_test.py`, `scripts/anim_timeline_test.py`, visual probes, etc.).
 
-守护进程启动后会在系统托盘显示 Genie 图标（悬停提示 `Lumen Dock`）；右键菜单提供启用/暂停动画、重启动态交互、动画设置、动态场景自动暂停、诊断日志、开机自启、提示和技巧、关于/状态与退出。`WM_CLOSE` 或进程退出时会移除托盘图标。
+## Performance & Resource Usage
 
-动画 Hook 必须注入到**目标窗口所在的进程**（标题栏/任务栏的最小化、恢复调用发生在应用进程内）。`--auto-inject` 会在前台窗口切换时自动注入该窗口所属进程并预热 UIA 目标缓存，因此普通应用（Edge、记事本等）在窗口激活后最小化/恢复即可播放动画；首次激活后约 150–300ms 内完成 UIA 解析与缓存预热。不带 `--auto-inject` 时仅注入显式指定的 `--inject-pid` / Explorer（测试脚本使用）。
+The data below is a **sample from specific test runs**, not a universal guarantee. Raw evidence lives under `target/` on the test machine and is not committed; the linked reports contain the full tables, commands and binary hashes.
 
-如需在后台隐藏启动（不弹出控制台窗口），可运行同目录的 `lumen-launch.exe`（无参数即 `daemon --inject-explorer --auto-inject`，也可转发参数，如 `lumen-launch.exe probe`）；直接运行 `lumendockd.exe` 仍适合在终端中查看 CLI 输出与测试。
+### Formal 10-minute resource test (P1-4, 2026-12-28)
 
-## 测试与验证
+- **Environment:** Windows 11 build 26300, 12 logical cores, 125% system scaling (test app launched DPI-aware to keep physical 980×680), `lumen-launch.exe` default `--inject-explorer --auto-inject`.
+- **Method:** 600 s idle wait, then 60×1 s idle samples, 6 recorded minimize/restore cycles, 10 s settle, 60×1 s post samples; PDH + `GetProcessHandleCount`; ETW handles **not** excluded.
+- **Object:** `lumendockd.exe` (v0.1.0-era binary from commit `ce73892` working tree; **predates** v0.1.1 tray/control-block features).
+- **Source:** [docs/P1_FINAL_RESOURCE_BUDGET_REPORT.md](docs/P1_FINAL_RESOURCE_BUDGET_REPORT.md).
 
-**静态检查与单元测试：**
+| Metric | Result | P0 budget | Verdict |
+| :--- | :---: | :---: | :---: |
+| Handles, idle | 145 | ≤ 120 | **FAIL** |
+| Handles, post/final | 152 | ≤ 120 | **FAIL** |
+| Handles, animation peak | 165 | ≤ 120 | **FAIL** |
+| Private Bytes, idle | 1.621 MB | ≤ 20 MB | PASS |
+| Private Working Set, idle | 0.578 MB | ≤ 15 MB | PASS |
+| CPU (one core), idle | 0.0% | ≤ 0.1% | PASS |
+| GPU utilization, idle | 0.0% | < 0.5% | PASS |
+| Threads, idle | 5 | ≤ 6 | PASS |
+| Disk I/O, idle | 0 B/s | ≈ 0 | PASS |
 
-```powershell
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace
-```
+Handle breakdown at final idle: 152 total, including 78 `EtwRegistration` (ETW) and 74 non-ETW; budget verdict uses the unmodified P0 `≤120` threshold.
 
-**真实 Windows E2E 与采样（需在交互式桌面会话运行）：**
+### Short resource sample on v0.1.1 code (2026-12-28, non-formal)
 
-```powershell
-# 动画 E2E 与性能指标（输出 e2_metrics.csv / e2_results.json）
-python -X utf8 .\scripts\e2e_test.py --cycles 10 --dwell 0.8 --tiles 24 --duration-ms 350 --out .\target\p2c_final_delivery_evidence\perf_e2e
+`scripts/resource_test.py --idle-s 3 --post-s 2 --cycles 2` on the release binaries built just before the version-only 0.1.1 bump (12 cores):
 
-# 真实任务栏 UIA 定位
-.\target\release\lumendockd.exe uia-test --class Shell_TrayWnd
+| Metric | Result |
+| :--- | :---: |
+| Idle handles | 141 |
+| Animation peak handles | 156 |
+| Post handles | 148 |
+| Idle Private Bytes | 1.56 MB |
+| Idle CPU | 0.0% |
+| Active peak Working Set | 24.5 MB |
 
-# Helper 布局与协议边界检查
-python .\scripts\check_uia_helper_layout.py
-```
+The formal 10-minute test has **not** been rerun on v0.1.1; the short sample is consistent with the P1-4 FAIL verdict (handles > 120).
 
-## 性能与资源
+### Post-fix validation (2026-12-28, main after v0.1.1 — not in v0.1.1 release assets)
 
-P2-C 终局验收（2026-12-26）在最终 Release 二进制上的资源采样（600s 空闲等待 + 60s×1s 正式采样）：
+- **Environment:** Windows 11 build 26300, AMD Ryzen 5 4600H (6 cores / 12 threads), 1920×1080 @ 180 Hz, 96 DPI; isolated test daemon (suffix-isolated), test app 1225×850; 8 minimize/restore cycles per case plus a warm cycle.
+- **Method:** `scripts/anim_cross_process_test.py` rig primitives; `HOOKTRACE`/`ANIM`/`RTRACE` from the post-v0.1.1 build; separate `bench_1080p_render_frame` release microbenchmark.
+- **Object:** `target/release` binaries built from `main` after v0.1.1 (not included in the published v0.1.1 release assets).
 
-| 指标（正式 60s×1s 稳态） | 实测 | P0 预算 |
-| :--- | :---: | :---: |
-| 句柄（Handles） | 109 | ≤ 120 |
-| 线程（Threads） | 4 | ≤ 6 |
-| Private Bytes | 1.402 MB | ≤ 20 MB |
-| Private Working Set（PDH） | 0.449 MB | ≤ 15 MB |
-| 单核 CPU 平均 | 0.0% | ≤ 0.1% |
-| GDI / USER 对象 | 0 / 4 | 稳定 |
-| WebView2 子进程 | 无 | 无 |
+| Case | Animated | Dropped frames | Minimize `total_hold_ms` range | Steady raster p95 range | Steady frame max | Interval max |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Normal 1225×850 window (canvas 1431×965) | 18/18 | 0 | 38.14–46.72 ms | 5.74–9.17 ms | 11.78–15.07 ms | 16.67 ms |
+| Maximized 1920×1032 window (canvas 1920×1065) | 18/18 | 0 | 45.56–82.83 ms | 3.25–5.30 ms | 8.22–8.28 ms | 16.67 ms |
 
-- 动画期间稳态光栅（`steady_raster`）p50 约 6.0–6.4ms；`steady_frame` p50 约 7.1ms；帧间隔 p50 约 17.0ms（≈59fps）。
-- 完整数据与判定见 [P2-C 终局验收与交付报告](docs/P2_C_FINAL_ACCEPTANCE_AND_DELIVERY_REPORT.md)。
+- **1080p raster benchmark** (1920×1065 canvas, 1920×1032 source, 28 tiles, 22 frames, 5 reps): serial p50 6.074 / p95 13.372 / max 14.057 ms; persistent 4-thread band pool p50 3.099 / p95 4.950 / max 5.497 ms.
+- **Disclosed tradeoffs:** the raised 10/45/70 ms budgets exceed the old P0 ≤ 50 ms hold cap; maximized minimize reached 82.83 ms in the final clean run (orig `ShowWindow` 20.29 ms + capture 37.89 ms + gate wait 22.68 ms). A cold UIA target cache can still make the very first minimize fall back natively if invoked before prewarm (~150–300 ms). These results are from `main` after v0.1.1, not from the published v0.1.1 release binaries, and do not change the P1-4 handle-budget FAIL.
 
-## 文档
+### Hook latency and first-frame presentation (2026-12-27)
 
-完整文档见 [docs/README.md](docs/README.md)（按 P0 / P1 / P2 阶段整理）。
+- **Environment:** Windows 11, 12 logical cores, 1920×1080 @ 180 Hz, `anim_timeline_test.py --cycles 20 --duration-ms 350 --tiles 24`.
+- **Metric:** `total_hold_ms = T_HOOK_RETURN − T0`, including the original Windows API call; nearest-rank percentiles.
+- **Source:** [docs/P1_FINAL_HOOK_LATENCY_REPORT.md](docs/P1_FINAL_HOOK_LATENCY_REPORT.md), [docs/P1_FINAL_VISUAL_PRESENTATION_REPORT.md](docs/P1_FINAL_VISUAL_PRESENTATION_REPORT.md).
 
-重点文档：
+| Path | n | p50 / p95 / max (ms) | Hook-added p50 / p95 / max (ms) | > 50 ms |
+| :--- | ---: | :--- | :--- | ---: |
+| App minimize (`ShowWindow`) | 20 | 38.247 / 44.096 / 47.535 | 26.570 / 30.411 / 31.035 | 0 |
+| App restore (cloaked) | 20 | 17.765 / 21.352 / 22.681 | 1.483 / 1.823 / 2.067 | 0 |
+| External helper minimize (`ShowWindowAsync`, native fallback) | 10 | 1.213 / 1.854 / 1.854 | 1.158 / 1.768 / 1.768 | 0 |
+| External helper restore (`ShowWindowAsync`, native fallback) | 10 | 1.283 / 2.918 / 2.918 | 1.260 / 2.887 / 2.887 | 0 |
 
-- [P2-C 全项目终局验收与一次性交付报告](docs/P2_C_FINAL_ACCEPTANCE_AND_DELIVERY_REPORT.md)
-- [P0 性能预算与测量方案](docs/P0_PERFORMANCE_BUDGET.md)
-- [P2-C CPU 终局性能与验收报告](docs/P2_C_CPU_FINAL_PERFORMANCE_AND_ACCEPTANCE_REPORT.md)
-- [P2-B 任务栏定位报告](docs/P2_B_TASKBAR_TARGETING_REPORT.md)
-- [P2-A 最小化延迟报告](docs/P2_A_MINIMIZE_LATENCY_REPORT.md)
-- [P1-E4.1 UIA 生命周期架构 ADR](docs/P1_E4_1_UIA_LIFECYCLE_ARCHITECTURE_ADR.md)
+- Real Explorer taskbar path latency: **NOT VERIFIED**; the external helper exercises the same cross-process branch only.
+- First-frame confirmation: 20/20 minimize samples satisfied `first_frame` signaled after `DwmFlush() == S_OK` and before the original `ShowWindow`.
+- The Hook's own synchronous budget is bounded, but the time spent inside Windows `ShowWindow` / `PrintWindow` cannot be preempted; host OS spikes up to ~249 ms were observed in auxiliary runs and are disclosed in the latency report.
+- Rendering (historical P2-C, 2026-12-26, 60 Hz target): steady raster p50 ≈ 6.0–6.4 ms, steady frame p50 ≈ 7.1 ms, interval p50 ≈ 17.0 ms. The CPU R0 steady-frame p95 did **not** meet the P0 R1/R2 frame targets (see [Project Status](#limitations--project-status)).
 
-## 项目状态
+See [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for the full evidence matrix and a local reference comparison with TranslucentTB.
 
-- **当前阶段**：P2-C 全项目终局验收 —— **CONDITIONAL PASS**（核心功能、安全边界、构建与真实 E2E 全部通过；空闲资源预算达标）。
-- **已终止路线**：GPU（D3D11 + DirectComposition）集成正式 **NO-GO**；Minimize 零拷贝正式 **NO-GO**。保留当前纯 CPU 渲染路线与现有所有权模型。
-- **已披露限制**：CPU R0 稳态单帧 p95 未达 P0 写作的 R1/R2 目标（需产品口径决策）；10,000 次动画 / 8 小时空闲 / Explorer 重启等长稳与环境矩阵项为 **NOT VERIFIED**。详见 [终局验收报告](docs/P2_C_FINAL_ACCEPTANCE_AND_DELIVERY_REPORT.md)。
+## Limitations & Project Status
 
-## 贡献
+**Current version:** v0.1.1 (commit `84fdfb7`, 2026-12-28). Tagged and published as a GitHub Release; the Inno Setup installer was built locally and attached to the release. The published v0.1.1 binaries predate the 2026-12-28 bugfixes below (maximize animation removal, 10/45/70 ms budgets, scanline-span/parallel-pool rasterizer, pacing changes); those fixes are committed on `main` after v0.1.1 and are not part of the v0.1.1 release assets (no newer release has been published yet).
 
-欢迎通过 Issues / Pull Requests 参与改进。提交前请确保：
+### Implemented and verified by automated tests
 
-1. `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --all-features -- -D warnings`、`cargo test --workspace` 全部通过；
-2. 不破坏协议、`SnapshotHeader`、Hook cloak 握手、渲染器逐字节一致等受保护边界；
-3. 不重新引入常驻 GPU 设备或 WebView2 依赖。
+- Minimize / restore animation in process-local Hook paths (maximize / un-maximize stay native); DWM cloak + verified uncloak; first-frame `DwmFlush` confirmation.
+- Cross-process restore/minimize cancellation of in-flight Ghosts, cache invalidation, daemon restart recovery, multi-window isolation, TTL expiry, UIA helper timeout/exit faults, rapid restore and multi-window stability.
+- Tray pause/resume, restart, diagnostics, duration/direction switches, exclusion list, dynamic scenes, config persistence across daemon restarts (v0.1.1).
+- Full regression suites on the 2026-12-28 post-v0.1.1 `main` commits: `p1_p2_features_test.py` 5/5 (maximize/unmaximize native, minimize from maximized animates), `fallback_controls_test.py` 4/4, `remediation_regression_test.py` 12/12 (rerun after updating the fault-injection assertion to the new 45 ms budget), `anim_cross_process_test.py` 18/18. Historical P1/P2 evidence (2026-12-27/28, v0.1.1-era binaries): fault scenarios 5/5, crash recovery 2/2, rapid 210 ops, multi-window 20 scenarios, blank probe 0/3, screen probe 0/14 blank samples.
 
-## 品牌与 Logo
+### CONDITIONAL PASS
 
-定稿 Logo 资产位于 [`assets/logo/`](assets/logo/)。主色 `#111113`（G 为负形），品牌色 `#4F46E5`，白色版用于深色背景。
+- **F-04 bounded safe path:** Hook-added work is bounded, but Windows `ShowWindow` / `PrintWindow` internal time is not preemptible; observed OS spikes are disclosed.
+- **P2-C overall acceptance (historical, 2026-12-26):** core features and safety passed; CPU R0 steady-frame p95 does not meet the original P0 R1/R2 target and needs a product decision; current P0 handle budget is FAIL (below).
+- **P2-B taskbar targeting:** residual risks F-1 (stem substring matching) and F-2 (async lookup overwrite) are documented, not fully eliminated.
 
-| 类型 | 文件 |
+### FAIL
+
+- **P1-4 handle budget ≤ 120:** formal 10-minute run gave idle 145 / peak 165 / post 152 handles (budget.met = false). ETW/non-ETW split is reference only; the budget was not relaxed and the tray / auto-inject features were not removed. Awaiting a human decision on budget scope or feature trade-offs.
+
+### NO-GO routes (not implemented)
+
+- GPU rendering via D3D11 + DirectComposition.
+- Minimize zero-copy snapshot ownership (CPU-3).
+
+### NOT VERIFIED
+
+- Real VM acceptance: real Explorer taskbar clicks, clean Explorer loading of the current `lumen_hook.dll`, tray mouse clicks, autostart toggle, Tips / About dialogs.
+- Display matrix: 60/120/144 Hz (host tests ran at 180 Hz), 4K, multi-display, high/mixed DPI (125% DPI-unaware windows trigger more `capture_over_budget` fallbacks).
+- Application matrix: UWP / WinUI / Electron, elevated or protected windows.
+- Long-running tests: 8-hour idle soak, 10,000-animation soak, Explorer restart ×20.
+- Formal 10-minute resource test has not been rerun on v0.1.1.
+
+### Known limitations
+
+- Taskbar-icon click, `Win+D` / `Win+M`, and external-process minimize/restore remain native by design; maximize / un-maximize are native in all cases.
+- The Hook must be present in the window's owning process; already-running apps need to be re-activated (or Explorer restarted) after installing or updating.
+- Windows API stalls can exceed the old 50 ms soft target: the 2026-12-28 commits after v0.1.1 raise the minimize gate to 70 ms and capture budget to 45 ms (pre-budget 10 ms), and local runs measured minimize `total_hold_ms` up to 82.83 ms including the original `ShowWindow` (20.29 ms) and capture (37.89 ms).
+
+See [docs/README.md](docs/README.md) for all reports and [docs/DOCUMENTATION_FINAL_REVIEW.md](docs/DOCUMENTATION_FINAL_REVIEW.md) for the documentation audit.
+
+## Documentation
+
+Start at **[docs/README.md](docs/README.md)** — organized by audience (users, developers, architecture readers, maintainers, reviewers).
+
+| Audience | Start here |
 | :--- | :--- |
-| 矢量 SVG | `genie-logo.svg`（主色）、`genie-logo-white.svg`（白色）、`genie-logo-brand.svg`（品牌色 `#4F46E5`） |
-| PNG | `genie-logo-16/32/64/128/256/512.png`、`genie-logo-white-512.png`、`genie-logo-brand-512.png` |
-| Windows 图标 | `genie.ico`（16/24/32/48/64/128/256 px；已嵌入 `lumendockd.exe`，用于 exe 图标、守护进程窗口图标与系统托盘图标） |
-| 横排字标 | `genie-lockup.png` |
+| Users | [INSTALLATION.md](docs/INSTALLATION.md) · [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |
+| Developers | [DEVELOPMENT.md](docs/DEVELOPMENT.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| Maintainers / reviewers | [PERFORMANCE.md](docs/PERFORMANCE.md) · [SECURITY.md](docs/SECURITY.md) · [reports index](docs/README.md#reports-and-historical-records) |
 
-品牌说明见 [`assets/logo/README.txt`](assets/logo/README.txt)。
+Key historical reports:
 
-## 许可证
+- [P1 review findings remediation (F-01 – F-12)](docs/P1_REVIEW_FINDINGS_REMEDIATION_REPORT.md)
+- [P1 final resource budget (P1-4)](docs/P1_FINAL_RESOURCE_BUDGET_REPORT.md)
+- [P1/P2 features and dynamic scenes](docs/P1_P2_FEATURES_AND_DYNAMIC_SCENES_REPORT.md)
+- [P2-C final acceptance and delivery (2026-12-26)](docs/P2_C_FINAL_ACCEPTANCE_AND_DELIVERY_REPORT.md)
+- [P0 performance budget](docs/P0_PERFORMANCE_BUDGET.md)
 
-本项目采用 [MIT License](LICENSE)。
+## Contributing
+
+Contributions are welcome via Issues and Pull Requests. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first. In short:
+
+1. Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
+2. Keep protected boundaries intact: protocol versioning, `SnapshotHeader`, cloak/uncloak handshakes, byte-identical rasterizer tests, bounded Hook paths.
+3. Do not reintroduce a persistent GPU device or WebView2; do not weaken fallback guarantees or silently relax performance budgets.
+
+## License
+
+[MIT License](LICENSE) © 2026 SorenLorn

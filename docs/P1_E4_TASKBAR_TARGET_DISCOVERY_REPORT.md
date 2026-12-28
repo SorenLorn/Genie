@@ -2,9 +2,9 @@
 
 > 阶段：P1-E4（独立技术验证；不修改产品代码，不进入 E5）
 > 基线：HEAD `65b1c75`（P1-E3.1 已提交推送）
-> 前置文档：[P1_E4_DESIGN_AND_RISK.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P1_E4_DESIGN_AND_RISK.md)（实验设计与风险分析，实验前编写）
+> 前置文档：[P1_E4_DESIGN_AND_RISK.md](P1_E4_DESIGN_AND_RISK.md)（实验设计与风险分析，实验前编写）
 > 先行探索（非正式验收，作为补充佐证）：`docs/P1_E4_TASKBAR_LOCALIZATION_REPORT.md`、`docs/P1_E4_TASKBAR_DECISION.md`、`experiments/e4-taskbar/out/e4.1-taskbar/`（UIA 评分/延迟/缓存/句柄先行测量）
-> 正式原始数据：[experiments/e4-taskbar/out/e4.2-target-discovery/](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.2-target-discovery)
+> 正式原始数据：[experiments/e4-taskbar/out/e4.2-target-discovery/](..\experiments\e4-taskbar\out\e4.2-target-discovery)
 > 复现命令：`cd experiments/e4-taskbar && cargo build --bins && .\target\debug\e4-target-controller.exe`；统计脚本 `python verify_e4_stats.py`
 
 ---

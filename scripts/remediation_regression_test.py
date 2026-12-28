@@ -17,6 +17,12 @@ from ctypes import wintypes
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import anim_cross_process_test as B
 
+# Must match crates/hook/src/lib.rs budgets (raised from 6/18/34 ms so real windows animate
+# reliably; see docs/DOCUMENTATION_FINAL_REVIEW.md for the tradeoff).
+HOOK_GATE_DEADLINE_MS = 70.0
+HOOK_CAPTURE_PRE_BUDGET_MS = 10.0
+HOOK_CAPTURE_BUDGET_MS = 45.0
+
 
 def _count_cancelled_minimize(rig):
     out = 0
@@ -674,7 +680,7 @@ def sc_gate_timer_unavailable(root, bin_dir, out):
         )
         th = B.to_f(ht.get("total_hold_ms")) if ht else 999.0
         sc.data["total_hold_ms"] = th
-        sc.check("total_hold_under_50ms", th <= 50.0, th)
+        sc.check("total_hold_under_gate_deadline", th <= HOOK_GATE_DEADLINE_MS, th)
         sc.check("window_iconic", iconic and B.iconic_ok(B.win_state(a.hwnd)), B.win_state(a.hwnd))
         sc.check("ghost_no_residue", B.ghost_count(d.pid) == 0, B.visible_windows_of_pid(d.pid))
         B.post_msg(a.hwnd, B.WM_APP_RESTORE, 0, 0)
@@ -715,7 +721,26 @@ def _sc_capture_budget(root, bin_dir, out, name, env_extra, expected_reason, exp
         )
         th = B.to_f(ht.get("total_hold_ms")) if ht else 999.0
         sc.data["total_hold_ms"] = th
-        sc.check("total_hold_under_50ms", th <= 50.0, th)
+        if expected_reason == "capture_over_budget":
+            # The synchronous fault-injection delay itself exceeds the capture budget; the
+            # Hook can only abort after PrintWindow/post returns. Bound by capture budget +
+            # injected 55 ms delay + orig API + scheduling slack.
+            sc.check(
+                "capture_budget_exceeded",
+                bool(ht) and B.to_f(ht.get("pre_api_ms")) > HOOK_CAPTURE_BUDGET_MS,
+                ht,
+            )
+            sc.check(
+                "total_hold_bounded_under_capture_fault",
+                th <= HOOK_CAPTURE_BUDGET_MS + 55.0 + 30.0,
+                th,
+            )
+        else:
+            sc.check(
+                "total_hold_under_gate_deadline",
+                th <= HOOK_GATE_DEADLINE_MS,
+                th,
+            )
         if expect_pw_nonzero:
             sc.check(
                 "printwindow_ran_then_budget_aborted",
@@ -744,10 +769,10 @@ SCENARIOS = [
     ("external_restore_cancels_minimize_phases", sc_external_restore_minimize_phases),
     ("gate_timer_unavailable_fallback", sc_gate_timer_unavailable),
     ("capture_prebudget_fallback", lambda r, b, o: _sc_capture_budget(
-        r, b, o, "capture_prebudget_fallback", {"LUMEN_TEST_PRE_CAPTURE_DELAY_MS": "7"},
+        r, b, o, "capture_prebudget_fallback", {"LUMEN_TEST_PRE_CAPTURE_DELAY_MS": "14"},
         "capture_budget_before_printwindow", False)),
     ("capture_postbudget_fallback", lambda r, b, o: _sc_capture_budget(
-        r, b, o, "capture_postbudget_fallback", {"LUMEN_TEST_CAPTURE_POST_DELAY_MS": "10"},
+        r, b, o, "capture_postbudget_fallback", {"LUMEN_TEST_CAPTURE_POST_DELAY_MS": "55"},
         "capture_over_budget", True)),
     ("external_restore_cancel_message_lost", sc_external_restore_cancel_drop),
     ("two_windows_cancel_identity", sc_two_windows_cancel_identity),

@@ -3,6 +3,8 @@
 日期：2026-12-28
 范围：在「Rust 轻量化、不新增 crate 依赖、P3（任务栏透明/亚克力）不做」的前提下，完成 P1 与 P2 功能。
 
+> **后续变更说明（2026-12-28，v0.1.1 后提交于 main，未包含在 v0.1.1 发布资产中）：** 本报告保留为当时的历史证据。之后根据真机反馈移除了未经请求的「最大化/还原缩放动画」及其 `maximize_enabled` 配置/托盘开关/`MAXIMIZE_BEGIN`/`UNMAXIMIZE_BEGIN` 事件；最大化/还原现在始终原生执行。Hook 预算由 6/18/34 ms 调整为 10/45/70 ms，CPU 光栅器增加扫描线 span 裁剪、AVX2 提取拷贝和针对大画布的持久化多带线程池。详见 [DOCUMENTATION_FINAL_REVIEW.md](DOCUMENTATION_FINAL_REVIEW.md) 与当前 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
 ## 1. P1 实现
 
 ### 1.1 配置持久化（`config.ini`）

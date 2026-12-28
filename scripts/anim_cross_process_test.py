@@ -1293,7 +1293,8 @@ def sc_gate_timeout_fallback(root, bin_dir, out):
                 )
                 th = to_f(ht.get("total_hold_ms")) if ht else 999.0
                 sc.data["total_hold_ms"] = th
-                sc.check("gate_timeout_total_hold_under_50ms", th <= 50.0, th)
+                # Gate deadline is 70 ms (raised from 34 ms); allow orig minimize + slack.
+                sc.check("gate_timeout_total_hold_bounded", th <= 100.0, th)
                 an = rig.wait_anim(lambda r: r.get("kind") == "minimize" and to_i(r.get("cancelled")) == 1, timeout=1.5)
                 sc.check("daemon_cancelled_after_gate_timeout", an is not None, rig.anims("minimize")[-1:] if rig.anims("minimize") else [])
                 sc.check("no_ghost_during_cancelled_animation", ms["max_ghost"] == 0, ms)

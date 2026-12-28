@@ -1,8 +1,8 @@
 # P1-E4：任务栏图标定位决策文档
 
-> **先行探索（非正式验收决策）**：正式验收报告与结论见 [P1_E4_TASKBAR_TARGET_DISCOVERY_REPORT.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P1_E4_TASKBAR_TARGET_DISCOVERY_REPORT.md)。
+> **先行探索（非正式验收决策）**：正式验收报告与结论见 [P1_E4_TASKBAR_TARGET_DISCOVERY_REPORT.md](P1_E4_TASKBAR_TARGET_DISCOVERY_REPORT.md)。
 
-> 依据：[P1_E4_TASKBAR_LOCALIZATION_REPORT.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P1_E4_TASKBAR_LOCALIZATION_REPORT.md)（实测数据：[out/e4.1-taskbar/](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.1-taskbar)）
+> 依据：[P1_E4_TASKBAR_LOCALIZATION_REPORT.md](P1_E4_TASKBAR_LOCALIZATION_REPORT.md)（实测数据：[out/e4.1-taskbar/](..\experiments\e4-taskbar\out\e4.1-taskbar)）
 
 ## 决策摘要
 

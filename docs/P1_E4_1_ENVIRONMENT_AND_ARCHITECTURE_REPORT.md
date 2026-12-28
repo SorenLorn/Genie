@@ -8,8 +8,8 @@
 
 关联文档：
 
-- ADR：[P1_E4_1_UIA_LIFECYCLE_ARCHITECTURE_ADR.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P1_E4_1_UIA_LIFECYCLE_ARCHITECTURE_ADR.md)
-- E4 正式报告（未改动）：[P1_E4_TASKBAR_TARGET_DISCOVERY_REPORT.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P1_E4_TASKBAR_TARGET_DISCOVERY_REPORT.md)
+- ADR：[P1_E4_1_UIA_LIFECYCLE_ARCHITECTURE_ADR.md](P1_E4_1_UIA_LIFECYCLE_ARCHITECTURE_ADR.md)
+- E4 正式报告（未改动）：[P1_E4_TASKBAR_TARGET_DISCOVERY_REPORT.md](P1_E4_TASKBAR_TARGET_DISCOVERY_REPORT.md)
 - E3.1 报告（已提交基线）：`65b1c75`
 
 ---
@@ -40,7 +40,7 @@ E3/E4 无会阻断 E4.1 的 P0 问题。E3.1 遗留的 Electron/WinUI/cloaked/�
 
 测试环境：Windows 11 Pro Build 26300、单显示器 `H24F8`（`\\.\DISPLAY1`）、1920×1080、100% DPI（96）、左对齐底部任务栏、简体中文系统。测试程序：`e4-env-probe`（`experiments/e4-taskbar/src/bin/e4-env-probe.rs`），重测：`e4-center-retest`（`src/bin/e4-center-retest.rs`）、HWND 重用：`e4-hwnd-reuse`（`src/bin/e4-hwnd-reuse.rs`）、诊断：`e4-quick-uia`（`src/bin/e4-quick-uia.rs`）。
 
-原始数据目录：[experiments/e4-taskbar/out/e4.3-multienv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-multienv)。所有结论均来自真实桌面执行；未使用模拟数据。
+原始数据目录：[experiments/e4-taskbar/out/e4.3-multienv](..\experiments\e4-taskbar\out\e4.3-multienv)。所有结论均来自真实桌面执行；未使用模拟数据。
 
 ### 2.1 汇总矩阵
 
@@ -102,7 +102,7 @@ E3/E4 无会阻断 E4.1 的 P0 问题。E3.1 遗留的 Electron/WinUI/cloaked/�
 
 ## 3. UIA 生命周期架构对比结果（Part 3）
 
-详见 ADR：[P1_E4_1_UIA_LIFECYCLE_ARCHITECTURE_ADR.md](file:///G:/Github-Warehouse/Lumen%20Dock/docs/P1_E4_1_UIA_LIFECYCLE_ARCHITECTURE_ADR.md)。核心实测结论（原始数据在 [out/e4.3-uia-lifecycle](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e4-taskbar/out/e4.3-uia-lifecycle)）：
+详见 ADR：[P1_E4_1_UIA_LIFECYCLE_ARCHITECTURE_ADR.md](P1_E4_1_UIA_LIFECYCLE_ARCHITECTURE_ADR.md)。核心实测结论（原始数据在 [out/e4.3-uia-lifecycle](..\experiments\e4-taskbar\out\e4.3-uia-lifecycle)）：
 
 | 维度 | 方案 A（按需创建/释放） | 方案 B（专用 MTA worker 复用 `IUIAutomation`） |
 | :--- | :--- | :--- |

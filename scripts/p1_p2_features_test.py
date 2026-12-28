@@ -52,7 +52,6 @@ TRAY_CMD_TOGGLE_EXCLUDE_CURRENT = 7
 TRAY_CMD_CLEAR_EXCLUDE = 8
 TRAY_CMD_DURATION_BASE = 20
 TRAY_CMD_SCENE_BASE = 30
-TRAY_CMD_TOGGLE_MAXIMIZE = 12
 SW_SHOW = 5
 SW_MAXIMIZE = 3
 SW_RESTORE = 9
@@ -469,74 +468,78 @@ def sc_fullscreen_and_maximized(root, bin_dir, out):
     return sc.finish()
 
 
-def sc_maximize_unmaximize(root, bin_dir, out):
-    sc = B.Scenario("maximize_unmaximize_animation")
+def sc_maximize_native(root, bin_dir, out):
+    sc = B.Scenario("maximize_native_minimize_from_maximized")
     rig = _setup_rig(root, bin_dir, out, sc.name)
     try:
-        a = rig.add_app("Lumen P2 Zoom")
+        a = rig.add_app("Lumen P2 Zoom", env_extra={"LUMEN_TEST_APP_DPI_AWARE": "1"})
         rig.start_daemon()
         warm_ok, restored, wh, _ = _warm_animate(rig, a)
         sc.check("warm_animate", warm_ok and restored, wh)
 
+        anim_before = len(rig.anims())
+        min_before = len(rig.anims("minimize"))
         off = _trace_offset(rig)
         B.post_msg(a.hwnd, 0x0112, 0xF030, 0)  # WM_SYSCOMMAND / SC_MAXIMIZE
-        max_anim = B.wait_until(lambda: any("kind=maximize" in ln for ln in rig.daemon.log.snapshot()), 2.5)
-        time.sleep(0.2)
-        B.wait_until(lambda: B.ghost_count(rig.daemon.pid) == 0, 1.8)
-        time.sleep(0.2)
+        zoomed = B.wait_until(lambda: bool(user32.IsZoomed(a.hwnd)), 1.2)
+        time.sleep(0.45)
         st = B.win_state(a.hwnd)
         hmax = _wait_hook_trace(
             rig,
-            lambda x: x.get("dir") == "maximize" and B.to_i(x.get("hwnd"), 0) == a.hwnd,
+            lambda x: x.get("dir") in ("maximize", "unmaximize") and B.to_i(x.get("hwnd"), 0) == a.hwnd,
             since=off,
-            timeout=1.2,
+            timeout=0.3,
         )
-        sc.data["max"] = {"anim": max_anim, "state": st, "zoomed": bool(user32.IsZoomed(a.hwnd)), "hook": hmax}
-        sc.check("maximize_anim_logged", max_anim)
-        sc.check("maximize_hook_animate", bool(hmax) and hmax.get("decision") == "animate", hmax)
+        sc.check("maximize_window_zoomed", zoomed)
+        sc.check("maximize_native_no_animation", len(rig.anims()) == anim_before and hmax is None, {"anims": len(rig.anims()), "hook": hmax})
         sc.check("maximize_final_visible_uncloaked", st["alive"] and st["visible"] and st["cloak"] == 0 and st["iconic"] == 0, st)
-        sc.check("maximize_window_zoomed", bool(user32.IsZoomed(a.hwnd)))
         sc.check("maximize_no_ghost", B.ghost_count(rig.daemon.pid) == 0)
 
+        anim_before = len(rig.anims())
         off = _trace_offset(rig)
         B.post_msg(a.hwnd, 0x0112, 0xF120, 0)  # WM_SYSCOMMAND / SC_RESTORE (unmaximize)
-        unmax_anim = B.wait_until(lambda: any("kind=unmaximize" in ln for ln in rig.daemon.log.snapshot()), 2.5)
-        time.sleep(0.2)
-        B.wait_until(lambda: B.ghost_count(rig.daemon.pid) == 0, 1.8)
-        time.sleep(0.2)
+        unzoomed = B.wait_until(lambda: not bool(user32.IsZoomed(a.hwnd)), 1.2)
+        time.sleep(0.45)
         st2 = B.win_state(a.hwnd)
         hun = _wait_hook_trace(
             rig,
-            lambda x: x.get("dir") == "unmaximize" and B.to_i(x.get("hwnd"), 0) == a.hwnd,
+            lambda x: x.get("dir") in ("maximize", "unmaximize") and B.to_i(x.get("hwnd"), 0) == a.hwnd,
             since=off,
-            timeout=1.2,
+            timeout=0.3,
         )
-        sc.data["unmax"] = {"anim": unmax_anim, "state": st2, "zoomed": bool(user32.IsZoomed(a.hwnd)), "hook": hun}
-        sc.check("unmaximize_anim_logged", unmax_anim)
-        sc.check("unmaximize_hook_animate", bool(hun) and hun.get("decision") == "animate", hun)
+        sc.check("unmaximize_window_restored", unzoomed)
+        sc.check("unmaximize_native_no_animation", len(rig.anims()) == anim_before and hun is None, {"anims": len(rig.anims()), "hook": hun})
         sc.check("unmaximize_final_visible_uncloaked", st2["alive"] and st2["visible"] and st2["cloak"] == 0 and st2["iconic"] == 0, st2)
-        sc.check("unmaximize_window_not_zoomed", not user32.IsZoomed(a.hwnd))
         sc.check("unmaximize_no_ghost", B.ghost_count(rig.daemon.pid) == 0)
 
-        _cmd(rig, TRAY_CMD_TOGGLE_MAXIMIZE)
-        sc.check("config_maximize_off", _wait_config(rig, "maximize_enabled", "0"))
-        sc.check("log_maximize_off", _wait_log(rig, "MAXIMIZE_ENABLED enabled=0"))
-        off = _trace_offset(rig)
+        # Minimizing a maximized window must still play the minimize Genie animation
+        # (maximized windows must not be mistaken for fullscreen apps).
         B.post_msg(a.hwnd, 0x0112, 0xF030, 0)
         B.wait_until(lambda: bool(user32.IsZoomed(a.hwnd)), 1.2)
-        hmax_native = _wait_hook_trace(
-            rig,
-            lambda x: x.get("dir") == "maximize"
-            and B.to_i(x.get("hwnd"), 0) == a.hwnd
-            and x.get("reason") == "maximize_disabled",
-            since=off,
-            timeout=1.2,
-        )
-        sc.check("maximize_disabled_native", bool(hmax_native) and bool(user32.IsZoomed(a.hwnd)), hmax_native)
-        _cmd(rig, TRAY_CMD_TOGGLE_MAXIMIZE)
-        sc.check("config_maximize_on", _wait_config(rig, "maximize_enabled", "1"))
-        B.post_msg(a.hwnd, 0x0112, 0xF120, 0)
-        time.sleep(0.6)
+        time.sleep(0.3)
+        min_anim_ok = False
+        hmin = None
+        for _ in range(8):
+            off = _trace_offset(rig)
+            B.post_msg(a.hwnd, 0x0112, 0xF020, 0)  # SC_MINIMIZE
+            B.wait_until(lambda: B.iconic_ok(B.win_state(a.hwnd)), 1.5, step=0.01)
+            time.sleep(0.55)
+            hmin = _wait_hook_trace(
+                rig,
+                lambda x: x.get("dir") == "minimize" and B.to_i(x.get("hwnd"), 0) == a.hwnd,
+                since=off,
+                timeout=0.8,
+            )
+            if hmin and hmin.get("decision") == "animate" and str(hmin.get("presented")) == "1":
+                min_anim_ok = True
+                break
+            B.post_msg(a.hwnd, 0x0112, 0xF120, 0)
+            B.wait_until(lambda: B.visible_restored(B.win_state(a.hwnd)), 1.5, step=0.01)
+            B.wait_until(lambda: B.ghost_count(rig.daemon.pid) == 0, 1.2)
+            time.sleep(0.4)
+        sc.check("maximized_minimize_animates", min_anim_ok, hmin)
+        sc.check("maximized_minimize_anim_logged", any("kind=minimize" in ln and "cancelled=0" in ln for ln in rig.daemon.log.snapshot()))
+        sc.check("maximized_minimize_ghost_cleaned", B.wait_until(lambda: B.ghost_count(rig.daemon.pid) == 0, 1.5))
         _restore_clean(rig, a)
     finally:
         rig.cleanup()
@@ -548,7 +551,7 @@ SCENARIOS = [
     ("exclude_list", sc_exclude_list),
     ("scene_auto_pause_env", sc_scene_auto_pause),
     ("scene_fullscreen_and_maximized", sc_fullscreen_and_maximized),
-    ("maximize_unmaximize_animation", sc_maximize_unmaximize),
+    ("maximize_native_minimize_from_maximized", sc_maximize_native),
 ]
 
 

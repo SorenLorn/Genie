@@ -11,11 +11,11 @@ use lumen_protocol::{
     snapshot_section_name, uncloak_event_name, uncloak_failed_event_name, uncloaked_event_name,
     ControlBlock, HookEvent, RectI32, SnapshotHeader, ACTIVE_ANIM_PROP, ANIM_BUSY_EVENT_NAME,
     CANCEL_GHOST_MSG_NAME, CANCEL_MSG_NAME, CONTROL_EXCLUDE_U16, CONTROL_FLAG_AUTO_PAUSED,
-    CONTROL_FLAG_DIAGNOSTICS, CONTROL_FLAG_EXCLUDE_ACTIVE, CONTROL_FLAG_MAXIMIZE_DISABLED,
-    CONTROL_FLAG_MINIMIZE_DISABLED, CONTROL_FLAG_PAUSED, CONTROL_FLAG_RESTORE_DISABLED,
-    CONTROL_MAGIC, CONTROL_VERSION, EVENT_KIND_MAXIMIZE_BEGIN, EVENT_KIND_RESTORE_BEGIN,
-    EVENT_KIND_UNMAXIMIZE_BEGIN, EVENT_MAGIC, FLAG_WE_CLOAKED, MAX_SNAPSHOT_PIXELS,
-    PROTOCOL_VERSION, SNAPSHOT_HEADER_SIZE, SNAPSHOT_MAGIC, WORKER_BUSY_EVENT_NAME,
+    CONTROL_FLAG_DIAGNOSTICS, CONTROL_FLAG_EXCLUDE_ACTIVE, CONTROL_FLAG_MINIMIZE_DISABLED,
+    CONTROL_FLAG_PAUSED, CONTROL_FLAG_RESTORE_DISABLED, CONTROL_MAGIC, CONTROL_VERSION,
+    EVENT_KIND_MINIMIZE_BEGIN, EVENT_KIND_RESTORE_BEGIN, EVENT_MAGIC, FLAG_WE_CLOAKED,
+    MAX_SNAPSHOT_PIXELS, PROTOCOL_VERSION, SNAPSHOT_HEADER_SIZE, SNAPSHOT_MAGIC,
+    WORKER_BUSY_EVENT_NAME,
 };
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -125,7 +125,6 @@ struct Settings {
     duration_ms: u32,
     minimize_enabled: bool,
     restore_enabled: bool,
-    maximize_enabled: bool,
     exclude: Vec<String>,
     scene_fullscreen: bool,
     scene_battery: bool,
@@ -142,7 +141,6 @@ impl Default for Settings {
             duration_ms: DURATION_DEFAULT_MS,
             minimize_enabled: true,
             restore_enabled: true,
-            maximize_enabled: true,
             exclude: Vec::new(),
             scene_fullscreen: true,
             scene_battery: true,
@@ -200,7 +198,6 @@ fn load_settings(default_duration_ms: u32) -> Settings {
                 }
                 "minimize_enabled" => s.minimize_enabled = truthy,
                 "restore_enabled" => s.restore_enabled = truthy,
-                "maximize_enabled" => s.maximize_enabled = truthy,
                 "exclude" => s.exclude = normalize_exclude(v),
                 "scene_fullscreen" => s.scene_fullscreen = truthy,
                 "scene_battery" => s.scene_battery = truthy,
@@ -220,7 +217,6 @@ fn apply_settings(s: &Settings) {
     DURATION_MS.store(s.duration_ms, Ordering::SeqCst);
     MINIMIZE_ENABLED.store(s.minimize_enabled, Ordering::SeqCst);
     RESTORE_ENABLED.store(s.restore_enabled, Ordering::SeqCst);
-    MAXIMIZE_ENABLED.store(s.maximize_enabled, Ordering::SeqCst);
     if let Ok(mut list) = exclude_list().lock() {
         *list = s.exclude.clone();
     }
@@ -242,13 +238,12 @@ fn save_settings() {
         .map(|v| v.join(";"))
         .unwrap_or_default();
     let text = format!(
-        "animation_enabled={}\ndiagnostics={}\nduration_ms={}\nminimize_enabled={}\nrestore_enabled={}\nmaximize_enabled={}\nexclude={}\nscene_fullscreen={}\nscene_battery={}\nscene_remote={}\nscene_shell_ui={}\nscene_maximized={}\n",
+        "animation_enabled={}\ndiagnostics={}\nduration_ms={}\nminimize_enabled={}\nrestore_enabled={}\nexclude={}\nscene_fullscreen={}\nscene_battery={}\nscene_remote={}\nscene_shell_ui={}\nscene_maximized={}\n",
         b(ANIMATION_ENABLED.load(Ordering::SeqCst)),
         b(DIAGNOSTICS_ENABLED.load(Ordering::SeqCst)),
         DURATION_MS.load(Ordering::SeqCst),
         b(MINIMIZE_ENABLED.load(Ordering::SeqCst)),
         b(RESTORE_ENABLED.load(Ordering::SeqCst)),
-        b(MAXIMIZE_ENABLED.load(Ordering::SeqCst)),
         exclude,
         b(SCENE_FULLSCREEN.load(Ordering::SeqCst)),
         b(SCENE_BATTERY.load(Ordering::SeqCst)),
@@ -272,9 +267,6 @@ fn control_flags() -> u32 {
     }
     if !RESTORE_ENABLED.load(Ordering::Relaxed) {
         flags |= CONTROL_FLAG_RESTORE_DISABLED;
-    }
-    if !MAXIMIZE_ENABLED.load(Ordering::Relaxed) {
-        flags |= CONTROL_FLAG_MAXIMIZE_DISABLED;
     }
     if AUTO_PAUSED.load(Ordering::Relaxed) {
         flags |= CONTROL_FLAG_AUTO_PAUSED;
@@ -415,13 +407,16 @@ fn is_fullscreen_window(hwnd: HWND) -> bool {
     {
         return false;
     }
+    // A normal maximized window covers the monitor minus its invisible resize border but is
+    // not a fullscreen app; never auto-pause animations for it here (optional rule below).
+    if unsafe { IsZoomed(hwnd) } != 0 {
+        return false;
+    }
     let Some(rect) = win::get_extended_frame_rect(hwnd) else {
         return false;
     };
     let mon = win::primary_monitor_rect(hwnd);
-    // DWM extended frame bounds inset invisible resize borders (typically 7-8 px per edge),
-    // so use a small tolerance when deciding whether the window covers its monitor.
-    const TOL: i32 = 16;
+    const TOL: i32 = 8;
     rect.left <= mon.left + TOL
         && rect.top <= mon.top + TOL
         && rect.right >= mon.right - TOL
@@ -657,22 +652,20 @@ fn format_status() -> String {
     );
     if zh {
         format!(
-            "状态：{state}\n动画时长：{} ms\n最小化动画：{}\n恢复动画：{}\n最大化/还原动画：{}\n排除应用：{ex_disp}\n动态场景：{scenes}\n诊断日志：{}\n开机自启：{}\n配置文件：{}",
+            "状态：{state}\n动画时长：{} ms\n最小化动画：{}\n恢复动画：{}\n排除应用：{ex_disp}\n动态场景：{scenes}\n诊断日志：{}\n开机自启：{}\n配置文件：{}",
             DURATION_MS.load(Ordering::SeqCst),
             yes(MINIMIZE_ENABLED.load(Ordering::SeqCst)),
             yes(RESTORE_ENABLED.load(Ordering::SeqCst)),
-            yes(MAXIMIZE_ENABLED.load(Ordering::SeqCst)),
             yes(DIAGNOSTICS_ENABLED.load(Ordering::SeqCst)),
             yes(autostart_is_enabled()),
             config_file_path().to_string_lossy(),
         )
     } else {
         format!(
-            "Status: {state}\nDuration: {} ms\nMinimize animation: {}\nRestore animation: {}\nMaximize animation: {}\nExcluded apps: {ex_disp}\nDynamic scenes: {scenes}\nDiagnostic log: {}\nStart with Windows: {}\nConfig file: {}",
+            "Status: {state}\nDuration: {} ms\nMinimize animation: {}\nRestore animation: {}\nExcluded apps: {ex_disp}\nDynamic scenes: {scenes}\nDiagnostic log: {}\nStart with Windows: {}\nConfig file: {}",
             DURATION_MS.load(Ordering::SeqCst),
             yes(MINIMIZE_ENABLED.load(Ordering::SeqCst)),
             yes(RESTORE_ENABLED.load(Ordering::SeqCst)),
-            yes(MAXIMIZE_ENABLED.load(Ordering::SeqCst)),
             yes(DIAGNOSTICS_ENABLED.load(Ordering::SeqCst)),
             yes(autostart_is_enabled()),
             config_file_path().to_string_lossy(),
@@ -727,7 +720,6 @@ const TRAY_CMD_CLEAR_EXCLUDE: usize = 8;
 const TRAY_CMD_TOGGLE_AUTOSTART: usize = 9;
 const TRAY_CMD_TIPS: usize = 10;
 const TRAY_CMD_ABOUT: usize = 11;
-const TRAY_CMD_TOGGLE_MAXIMIZE: usize = 12;
 const TRAY_CMD_DURATION_BASE: usize = 20;
 const TRAY_CMD_SCENE_BASE: usize = 30;
 /// Lightweight runtime fallback switches (persisted in `config.ini`).
@@ -735,7 +727,6 @@ static ANIMATION_ENABLED: AtomicBool = AtomicBool::new(true);
 static DIAGNOSTICS_ENABLED: AtomicBool = AtomicBool::new(false);
 static MINIMIZE_ENABLED: AtomicBool = AtomicBool::new(true);
 static RESTORE_ENABLED: AtomicBool = AtomicBool::new(true);
-static MAXIMIZE_ENABLED: AtomicBool = AtomicBool::new(true);
 static DURATION_MS: AtomicU32 = AtomicU32::new(DURATION_DEFAULT_MS);
 static EXCLUDE_LIST: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 static EXCLUDE_SEQ: AtomicU32 = AtomicU32::new(0);
@@ -1165,7 +1156,6 @@ unsafe fn tray_show_menu(hwnd: HWND) {
     let diag = DIAGNOSTICS_ENABLED.load(Ordering::SeqCst);
     let min_en = MINIMIZE_ENABLED.load(Ordering::SeqCst);
     let res_en = RESTORE_ENABLED.load(Ordering::SeqCst);
-    let max_en = MAXIMIZE_ENABLED.load(Ordering::SeqCst);
     let duration = DURATION_MS.load(Ordering::SeqCst);
     let fg_exe = current_foreground_exe();
     let excluded_current = fg_exe.as_ref().is_some_and(|e| {
@@ -1221,15 +1211,6 @@ unsafe fn tray_show_menu(hwnd: HWND) {
                 "恢复动画"
             } else {
                 "Restore animation"
-            },
-        );
-        add(
-            MF_STRING | if max_en { MF_CHECKED } else { MF_UNCHECKED },
-            TRAY_CMD_TOGGLE_MAXIMIZE,
-            if zh {
-                "最大化/还原动画"
-            } else {
-                "Maximize/unmaximize animation"
             },
         );
         let dur_menu = CreatePopupMenu();
@@ -1433,9 +1414,6 @@ fn handle_tray_command(cmd: usize) {
         TRAY_CMD_TOGGLE_RESTORE => {
             set_restore_enabled(!RESTORE_ENABLED.load(Ordering::SeqCst));
         }
-        TRAY_CMD_TOGGLE_MAXIMIZE => {
-            set_maximize_enabled(!MAXIMIZE_ENABLED.load(Ordering::SeqCst));
-        }
         TRAY_CMD_TOGGLE_EXCLUDE_CURRENT => toggle_exclude_current(),
         TRAY_CMD_CLEAR_EXCLUDE => clear_exclude(),
         TRAY_CMD_TOGGLE_AUTOSTART => {
@@ -1493,17 +1471,6 @@ fn set_restore_enabled(enabled: bool) {
     println!("RESTORE_ENABLED enabled={}", if enabled { 1 } else { 0 });
     diag_line(&format!(
         "RESTORE_ENABLED enabled={}",
-        if enabled { 1 } else { 0 }
-    ));
-}
-
-fn set_maximize_enabled(enabled: bool) {
-    MAXIMIZE_ENABLED.store(enabled, Ordering::SeqCst);
-    update_control_flags();
-    save_settings();
-    println!("MAXIMIZE_ENABLED enabled={}", if enabled { 1 } else { 0 });
-    diag_line(&format!(
-        "MAXIMIZE_ENABLED enabled={}",
         if enabled { 1 } else { 0 }
     ));
 }
@@ -2693,18 +2660,7 @@ fn handle_event(
     // our mapped view keeps the section object alive).
     signal_named_event(&mapped_event_name(pid, seq));
     let is_restore = ev.kind == EVENT_KIND_RESTORE_BEGIN;
-    let is_maximize = ev.kind == EVENT_KIND_MAXIMIZE_BEGIN;
-    let is_unmaximize = ev.kind == EVENT_KIND_UNMAXIMIZE_BEGIN;
-    let is_zoom = is_maximize || is_unmaximize;
-    let dir_label = if is_restore {
-        "restore"
-    } else if is_maximize {
-        "maximize"
-    } else if is_unmaximize {
-        "unmaximize"
-    } else {
-        "minimize"
-    };
+    let dir_label = if is_restore { "restore" } else { "minimize" };
     let we_cloaked = (ev.flags & FLAG_WE_CLOAKED) != 0;
     let caller_pid = pid;
     let target_pid = if header.target_pid != 0 {
@@ -2736,6 +2692,28 @@ fn handle_event(
         return;
     }
     let ff_event = EventGuard::open(&first_frame_event_name(pid, seq));
+    if ev.kind != EVENT_KIND_MINIMIZE_BEGIN && ev.kind != EVENT_KIND_RESTORE_BEGIN {
+        if tracing {
+            trace_append(&format!(
+                "DEVENT seq={seq} pid={pid} dir=unknown t4={t4} t4b={t4b} err=unsupported_event_kind:{}\n",
+                ev.kind
+            ));
+        }
+        rollback_event(hwnd, pid, seq, we_cloaked);
+        println!(
+            "SKIP seq={seq} kind={} hwnd=0x{:X} pid={pid} reason=unsupported_event_kind",
+            ev.kind, hwnd as usize
+        );
+        let _ = std::io::stdout().flush();
+        append_metrics(
+            &cfg.metrics_path,
+            &format!(
+                "{now_iso},{seq},{},0,{pid},0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,unsupported_event_kind",
+                ev.kind
+            ),
+        );
+        return;
+    }
     if !ANIMATION_ENABLED.load(Ordering::SeqCst) {
         if tracing {
             trace_append(&format!(
@@ -2758,35 +2736,29 @@ fn handle_event(
         );
         return;
     }
-    if !is_zoom {
-        if let Some(reason) = scene_pause_reason_for_target(hwnd) {
-            if tracing {
-                trace_append(&format!(
-                    "DEVENT seq={seq} pid={pid} dir={} t4={t4} t4b={t4b} err={reason}\n",
-                    dir_label
-                ));
-            }
-            rollback_event(hwnd, pid, seq, we_cloaked);
-            println!(
-                "SKIP seq={seq} kind={} hwnd=0x{:X} pid={pid} reason={reason}",
-                dir_label, hwnd as usize
-            );
-            let _ = std::io::stdout().flush();
-            append_metrics(
-                &cfg.metrics_path,
-                &format!(
-                    "{now_iso},{seq},{},0,{pid},0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,{reason}",
-                    ev.kind
-                ),
-            );
-            return;
+    if let Some(reason) = scene_pause_reason_for_target(hwnd) {
+        if tracing {
+            trace_append(&format!(
+                "DEVENT seq={seq} pid={pid} dir={} t4={t4} t4b={t4b} err={reason}\n",
+                dir_label
+            ));
         }
+        rollback_event(hwnd, pid, seq, we_cloaked);
+        println!(
+            "SKIP seq={seq} kind={} hwnd=0x{:X} pid={pid} reason={reason}",
+            dir_label, hwnd as usize
+        );
+        let _ = std::io::stdout().flush();
+        append_metrics(
+            &cfg.metrics_path,
+            &format!(
+                "{now_iso},{seq},{},0,{pid},0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,{reason}",
+                ev.kind
+            ),
+        );
+        return;
     }
-    let invalidated = if is_zoom {
-        false
-    } else {
-        cache_invalidated(header.hwnd, target_pid, header.window_generation)
-    };
+    let invalidated = cache_invalidated(header.hwnd, target_pid, header.window_generation);
     if invalidated {
         *cache = None;
         restore_cache = None;
@@ -2819,7 +2791,7 @@ fn handle_event(
     // Stale queued event (worker was busy with another animation): do not play a late ghost.
     // Release Hook waits, restore cloak/transitions, and let native window state stand.
     if queued_ms > STALE_QUEUE_MS {
-        if !is_restore && !is_zoom {
+        if !is_restore {
             store_minimize_cache(cache, &header, mapped.take());
         }
         rollback_event(hwnd, pid, seq, we_cloaked);
@@ -2850,11 +2822,7 @@ fn handle_event(
     let mut capture_ms = 0.0f64;
     let mut t_cap0 = 0i64;
     let mut t_cap1 = 0i64;
-    let mut zoom_target_rect = RectI32::default();
-    if is_zoom {
-        // The Hook already maximized/restored the window while cloaked.
-        zoom_target_rect = win::get_extended_frame_rect(hwnd).unwrap_or(header.rect);
-    } else if is_restore {
+    if is_restore {
         // For restore the Hook has already restored the target while cloaked (or app-cloaked).
         // ShowWindowAsync may still be queued in the target thread; wait briefly for non-iconic,
         // then refresh the physical rects (used by target_for and cache validation).
@@ -2890,40 +2858,34 @@ fn handle_event(
         }
     }
 
-    let (target_rect, _tw, _th) = if is_zoom {
-        (zoom_target_rect, 0, 0)
-    } else {
-        match target_for(&header) {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("[worker] target_for failed: {e}");
-                if tracing {
-                    trace_append(&format!(
-                        "DEVENT seq={seq} pid={pid} dir={} t4={t4} t4b={t4b} t_cap0={t_cap0} t_cap1={t_cap1} err=target_for:{e}\n",
-                        dir_label
-                    ));
-                }
-                if !is_restore {
-                    store_minimize_cache(cache, &header, mapped.take());
-                }
-                rollback_event(hwnd, pid, seq, we_cloaked);
-                append_metrics(
-                    &cfg.metrics_path,
-                    &format!(
-                        "{now_iso},{seq},{},0,{pid},{capture_ms:.2},0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,target_fail:{e}",
-                        ev.kind
-                    ),
-                );
-                return;
+    let (target_rect, _tw, _th) = match target_for(&header) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("[worker] target_for failed: {e}");
+            if tracing {
+                trace_append(&format!(
+                    "DEVENT seq={seq} pid={pid} dir={} t4={t4} t4b={t4b} t_cap0={t_cap0} t_cap1={t_cap1} err=target_for:{e}\n",
+                    dir_label
+                ));
             }
+            if !is_restore {
+                store_minimize_cache(cache, &header, mapped.take());
+            }
+            rollback_event(hwnd, pid, seq, we_cloaked);
+            append_metrics(
+                &cfg.metrics_path,
+                &format!(
+                    "{now_iso},{seq},{},0,{pid},{capture_ms:.2},0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,target_fail:{e}",
+                    ev.kind
+                ),
+            );
+            return;
         }
     };
     let t_tgt = if tracing { trace_qpc() } else { 0 };
 
     let mut cache_hit = false;
-    let mut cache_miss_reason: &'static str = if is_zoom {
-        "n/a_zoom"
-    } else if is_restore {
+    let mut cache_miss_reason: &'static str = if is_restore {
         if invalidated {
             "cache_invalidated"
         } else {
@@ -2937,41 +2899,7 @@ fn handle_event(
     let mut src_stride = header.stride;
     let mut src_rect = header.rect;
     let backing: SourceBacking;
-    if is_zoom {
-        cache_miss_reason = "n/a_zoom";
-        let tc = Instant::now();
-        t_cap0 = if tracing { trace_qpc() } else { 0 };
-        match capture::capture_window_auto(hwnd) {
-            Ok(snap) => {
-                t_cap1 = if tracing { trace_qpc() } else { 0 };
-                capture_ms = tc.elapsed().as_secs_f64() * 1000.0;
-                src_w = snap.width;
-                src_h = snap.height;
-                src_stride = snap.stride;
-                // Keep src_rect = header.rect (pre-operation rect): the captured current
-                // content is drawn scaled into the old rect and zoomed to the new target.
-                backing = SourceBacking::Owned(Some(snap));
-            }
-            Err(e) => {
-                t_cap1 = if tracing { trace_qpc() } else { 0 };
-                if tracing {
-                    trace_append(&format!(
-                        "DEVENT seq={seq} pid={pid} dir={dir_label} t4={t4} t4b={t4b} t_cap0={t_cap0} t_cap1={t_cap1} err=capture\n"
-                    ));
-                }
-                eprintln!("[worker] zoom capture error: {e}");
-                rollback_event(hwnd, pid, seq, we_cloaked);
-                append_metrics(
-                    &cfg.metrics_path,
-                    &format!(
-                        "{now_iso},{seq},{},0,{pid},0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,capture_fail:{e}",
-                        ev.kind
-                    ),
-                );
-                return;
-            }
-        }
-    } else if is_restore {
+    if is_restore {
         let miss_reason = if invalidated {
             "cache_invalidated"
         } else {
@@ -3044,7 +2972,7 @@ fn handle_event(
                 dir_label
             ));
         }
-        if !is_restore && !is_zoom {
+        if !is_restore {
             if let SourceBacking::Mapped(m) = backing {
                 store_minimize_cache(cache, &header, m);
             }
@@ -3098,9 +3026,6 @@ fn handle_event(
         hwnd,
         target_rect,
         is_restore,
-        is_zoom,
-        cloaked_teardown: is_restore || is_zoom,
-        dir_name: dir_label,
         we_cloaked,
         duration_ms: DURATION_MS.load(Ordering::Relaxed) as f64,
         tile_count: cfg.tiles,

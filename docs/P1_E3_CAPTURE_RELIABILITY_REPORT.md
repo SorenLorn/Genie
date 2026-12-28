@@ -25,7 +25,7 @@
 
 ## 二、首次 E3 结果（历史，已作废）
 
-首次 E3（提交 `58b5864`，原始数据保留于 [capture_results.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e3-capture/out/capture_results.csv) 与 [e3-controller.log](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e3-capture/out/e3-controller.log)，未修改）：
+首次 E3（提交 `58b5864`，原始数据保留于 [capture_results.csv](..\experiments\e3-capture\out\capture_results.csv) 与 [e3-controller.log](..\experiments\e3-capture\out\e3-controller.log)，未修改）：
 
 | 方法 | 计划 | 执行 | "成功" | 延迟（旧口径） |
 | :--- | :--- | :--- | :--- | :--- |
@@ -45,7 +45,7 @@
 - **缺陷 2**：旧 `wnd_proc` 中 `WM_APP_MINIMIZE` / `WM_APP_RESTORE` 并未定义为常量（编译时出现 "unused variable: WM_APP_MINIMIZE" 与 "unreachable pattern" 警告），Rust 将其解析为**通配符绑定模式**。因此窗口收到的**每一条消息**（WM_CREATE/WM_SHOWWINDOW/WM_PAINT…）都会落入第一个分支执行 `ShowWindow(hwnd, SW_MINIMIZE)`；`WM_CLOSE`、`WM_DESTROY` 分支成为不可达代码。
 - **后果**：测试窗口从创建起就一直是最小化状态。首次 E3 中所有状态（visible_foreground / occluded / background / cloaked / rapid）实际捕获的都是**最小化窗口**，从未测试过可见窗口。旧 `is_incomplete` 判据仅等于 `!PrintWindow返回值`，所以把 199×34 的非内容图像判为"成功"。
 - **证据**：复验运行中 `[STATE] minimized/before` 记录的最小化窗口矩形正是 `199x34+-32000+-32000`；旧 CSV 中全部行 width/height 均为 199/34。旧编译警告（"unreachable pattern" at `test_window.rs:166/169/172/175`）已在上次会话中观察到。
-- **修复**：单线程窗口模型 —— HWND 创建、`ShowWindow`、`UpdateWindow`、`GetMessageW` 循环、`DestroyWindow` 全部在同一专用 UI 线程；控制器通过 `PostMessageW(WM_APP_MINIMIZE/WM_APP_RESTORE/WM_APP_CLOSE)` 发命令；窗口创建经 channel 同步；常量显式定义为 `pub const WM_APP_MINIMIZE: u32 = WM_APP + 1` 等（见 [test_window.rs](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e3-capture/src/test_window.rs)）。
+- **修复**：单线程窗口模型 —— HWND 创建、`ShowWindow`、`UpdateWindow`、`GetMessageW` 循环、`DestroyWindow` 全部在同一专用 UI 线程；控制器通过 `PostMessageW(WM_APP_MINIMIZE/WM_APP_RESTORE/WM_APP_CLOSE)` 发命令；窗口创建经 channel 同步；常量显式定义为 `pub const WM_APP_MINIMIZE: u32 = WM_APP + 1` 等（见 [test_window.rs](..\experiments\e3-capture\src\test_window.rs)）。
 
 ### D-02（P1）WGC D3D11CreateDevice 的 SDKVersion 传错 → E_INVALIDARG
 
@@ -78,7 +78,7 @@
 ### D-05（P1）缺少窗口真实状态确认
 
 - 旧 controller 仅凭 channel 发送成功 / 迭代计数记录，从不调用 `IsIconic` / `IsWindow` / `IsWindowVisible` / DWM cloak 查询确认状态。
-- **修复**：新增 [state_checks.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e3-capture/out/e3.1-reverify/state_checks.csv)（每状态执行前后各一行，记录 `IsWindow/IsIconic/IsWindowVisible/Cloaked/rect`）、[operations.csv](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e3-capture/out/e3.1-reverify/operations.csv)（minimize/restore/close 每次命令的 issued/confirmed/elapsed）与屏幕像素探针 `screen_band_probe`。`minimize()` 等到 `IsIconic=true`，`restore()` 等到 `!IsIconic && IsWindowVisible`，`close()` 等到 `!IsWindow`（超时 3000ms，超时则 `confirmed=false`），不再以"PostMessage 成功"等同于成功。
+- **修复**：新增 [state_checks.csv](..\experiments\e3-capture\out\e3.1-reverify\state_checks.csv)（每状态执行前后各一行，记录 `IsWindow/IsIconic/IsWindowVisible/Cloaked/rect`）、[operations.csv](..\experiments\e3-capture\out\e3.1-reverify\operations.csv)（minimize/restore/close 每次命令的 issued/confirmed/elapsed）与屏幕像素探针 `screen_band_probe`。`minimize()` 等到 `IsIconic=true`，`restore()` 等到 `!IsIconic && IsWindowVisible`，`close()` 等到 `!IsWindow`（超时 3000ms，超时则 `confirmed=false`），不再以"PostMessage 成功"等同于成功。
 
 ### D-06（P1）DWM Cloaked 状态无法在本系统产生
 
@@ -98,10 +98,10 @@
 | 实验项目 | `experiments/e3-capture/`（独立 Cargo 项目，debug 构建） |
 | 依赖 | `windows-sys` 0.101, `windows` 0.61 |
 | 测试窗口 | 自创建 Win32 窗口，800×600 @ (200,200)，client 784×561，12 条水平色带 + 标题文字 |
-| 最终输出目录 | [out/e3.1-reverify/](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e3-capture/out/e3.1-reverify) |
+| 最终输出目录 | [out/e3.1-reverify/](..\experiments\e3-capture\out\e3.1-reverify) |
 | 原始 E3 数据 | `out/capture_results.csv`、`out/e3-controller.log`（保留未动） |
-| 中间迭代记录 | [out/e3.1-reverify-history/](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e3-capture/out/e3.1-reverify-history)（run1/run2/run3 的日志与 CSV，BMP 已去重） |
-| 独立图像验证脚本 | [verify_bmps.py](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e3-capture/verify_bmps.py) → [bmp_verification.txt](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e3-capture/out/e3.1-reverify/bmp_verification.txt) |
+| 中间迭代记录 | [out/e3.1-reverify-history/](..\experiments\e3-capture\out\e3.1-reverify-history)（run1/run2/run3 的日志与 CSV，BMP 已去重） |
+| 独立图像验证脚本 | [verify_bmps.py](..\experiments\e3-capture\verify_bmps.py) → [bmp_verification.txt](..\experiments\e3-capture\out\e3.1-reverify\bmp_verification.txt) |
 
 **输出文件**（`out/e3.1-reverify/`）：
 - `printwindow_results.csv`（83 行）、`wgc_results.csv`（83 行）— 分别记录原始结果
@@ -251,7 +251,7 @@
 
 ## 九、原始数据与复现
 
-- 复验源文件：[capture.rs](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e3-capture/src/capture.rs)、[test_window.rs](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e3-capture/src/test_window.rs)、[controller.rs](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e3-capture/src/controller.rs)、[verify_bmps.py](file:///G:/Github-Warehouse/Lumen%20Dock/experiments/e3-capture/verify_bmps.py)
+- 复验源文件：[capture.rs](..\experiments\e3-capture\src\capture.rs)、[test_window.rs](..\experiments\e3-capture\src\test_window.rs)、[controller.rs](..\experiments\e3-capture\src\controller.rs)、[verify_bmps.py](..\experiments\e3-capture\verify_bmps.py)
 - 复验命令：`cd experiments/e3-capture && cargo run`（输出至 `out/e3.1-reverify/`）；`python verify_bmps.py`
 - 首次 E3 数据（未改动）：`out/capture_results.csv`（167 行）、`out/e3-controller.log`
 - 中间迭代：`out/e3.1-reverify-history/run1`（cloak 读回属性错误）、`run2`（cloak 读回=0，未标记未达成）、`run3`（未拆分 analysis 耗时）

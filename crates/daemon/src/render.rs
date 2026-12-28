@@ -7,7 +7,9 @@ use crate::win;
 use lumen_geometry::warp_grid;
 use lumen_geometry::{lamp_p_max, warp_grid_into, GeometryF, PointF};
 use lumen_protocol::RectI32;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::OnceLock;
+use std::thread::JoinHandle;
 use windows_sys::Win32::Foundation::{CloseHandle, COLORREF, HANDLE, HWND, POINT, SIZE};
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::Graphics::Gdi::{
@@ -16,9 +18,11 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::Threading::{
-    CreateWaitableTimerExW, SetEvent, SetWaitableTimer, WaitForMultipleObjects,
-    WaitForSingleObject, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+    CreateWaitableTimerExW, GetCurrentThread, GetThreadPriority, SetEvent, SetThreadPriority,
+    SetWaitableTimer, WaitForMultipleObjects, WaitForSingleObject,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, THREAD_PRIORITY_TIME_CRITICAL,
 };
+const THREAD_PRIORITY_ERROR_RETURN: i32 = 0x7FFF_FFFF;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, UpdateLayeredWindow, ULW_ALPHA, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -50,9 +54,6 @@ pub struct RenderOptions {
     pub hwnd: HWND,
     pub target_rect: RectI32,
     pub is_restore: bool,
-    pub is_zoom: bool,
-    pub cloaked_teardown: bool,
-    pub dir_name: &'static str,
     pub we_cloaked: bool,
     pub duration_ms: f64,
     pub tile_count: usize,
@@ -338,14 +339,32 @@ fn wait_until_qpc(
         if remain <= 0 {
             return false;
         }
-        if let Some(t) = timer {
-            let remain_ms = remain as f64 * 1000.0 / freq as f64;
-            if t.wait_ms_or_cancel(remain_ms, cancel) {
-                return true;
+        let remain_ms = remain as f64 * 1000.0 / freq as f64;
+        if remain_ms > 0.7 {
+            // Leave a short spin tail so a late-waking high-resolution timer cannot push
+            // UpdateLayeredWindow out of the narrow commit window.
+            if let Some(t) = timer {
+                if t.wait_ms_or_cancel((remain_ms - 0.6).max(0.1), cancel) {
+                    return true;
+                }
+            } else {
+                let ms = (remain_ms - 0.6).clamp(0.05, 1.0);
+                std::thread::sleep(std::time::Duration::from_secs_f64(ms / 1000.0));
             }
         } else {
-            let ms = (remain as f64 * 1000.0 / freq as f64).clamp(0.05, 1.0);
-            std::thread::sleep(std::time::Duration::from_secs_f64(ms / 1000.0));
+            let mut spins = 0u32;
+            while qpc_now() < due_qpc {
+                if is_cancel_signaled(cancel) {
+                    return true;
+                }
+                std::hint::spin_loop();
+                spins += 1;
+                if spins >= 4096 {
+                    spins = 0;
+                    std::thread::yield_now();
+                }
+            }
+            return false;
         }
     }
 }
@@ -437,8 +456,118 @@ unsafe fn copy_pixel_u32(src: *const u8, dst: *mut u8) {
     std::ptr::write(dst as *mut u32, v);
 }
 
+/// Conservative horizontal span for a triangle scanline (inclusive pixel indices, clipped to
+/// the triangle's global bbox). The exact per-pixel edge test still decides inclusion; skipping
+/// pixels 2 px outside the geometric span avoids testing both full tile bounding boxes
+/// (roughly 2x overdraw per tile) while preserving byte-identical output.
+#[derive(Clone, Copy)]
+struct SpanEdge {
+    ax: f32,
+    ay: f32,
+    slope: f32,
+    ymin: f32,
+    ymax: f32,
+}
+
+#[inline]
+fn span_edges(p0: (f32, f32), p1: (f32, f32), p2: (f32, f32)) -> ([SpanEdge; 3], usize) {
+    let zero = SpanEdge {
+        ax: 0.0,
+        ay: 0.0,
+        slope: 0.0,
+        ymin: 0.0,
+        ymax: 0.0,
+    };
+    let mut out = [zero; 3];
+    let mut n = 0usize;
+    for (a, b) in [(p0, p1), (p1, p2), (p2, p0)] {
+        let dy = b.1 - a.1;
+        if dy.abs() < 1.0e-7 {
+            continue;
+        }
+        out[n] = SpanEdge {
+            ax: a.0,
+            ay: a.1,
+            slope: (b.0 - a.0) / dy,
+            ymin: a.1.min(b.1),
+            ymax: a.1.max(b.1),
+        };
+        n += 1;
+    }
+    (out, n)
+}
+
+#[inline]
+fn row_span_edges(edges: &[SpanEdge], py: f32, gx0: i32, gx1: i32) -> Option<(i32, i32)> {
+    const EPS: f32 = 1.0e-4;
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    for e in edges {
+        if py < e.ymin - EPS || py > e.ymax + EPS {
+            continue;
+        }
+        let x = e.ax + (py - e.ay) * e.slope;
+        if x < min_x {
+            min_x = x;
+        }
+        if x > max_x {
+            max_x = x;
+        }
+    }
+    if !min_x.is_finite() || !max_x.is_finite() {
+        return None;
+    }
+    let rx0 = (min_x.floor() as i32 - 2).max(gx0);
+    let rx1 = (max_x.ceil() as i32 + 2).min(gx1);
+    if rx0 > rx1 {
+        None
+    } else {
+        Some((rx0, rx1))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn raster_tri(
+    src: &[u8],
+    sw: i32,
+    sh: i32,
+    stride: usize,
+    dst: &mut [u8],
+    cw: i32,
+    ch: i32,
+    p0: (f32, f32),
+    p1: (f32, f32),
+    p2: (f32, f32),
+    uv0: (f32, f32),
+    uv1: (f32, f32),
+    uv2: (f32, f32),
+) -> bool {
+    raster_tri_clipped(
+        src,
+        sw,
+        sh,
+        stride,
+        dst,
+        cw,
+        ch,
+        p0,
+        p1,
+        p2,
+        uv0,
+        uv1,
+        uv2,
+        0,
+        ch - 1,
+        0,
+    )
+}
+
+/// Clipped variant used by both the serial renderer and horizontal-band worker threads.
+/// `clip_y0..=clip_y1` are full-canvas row indices; `dst_y_off` is the canvas row stored at
+/// `dst` row 0 (0 for the full canvas, band top for a band slice). Coordinates and pixel math
+/// stay in full-canvas space so banded output is byte-identical to the serial path.
+#[allow(clippy::too_many_arguments)]
+fn raster_tri_clipped(
     src: &[u8],
     sw: i32,
     sh: i32,
@@ -452,6 +581,9 @@ fn raster_tri(
     uv0: (f32, f32),
     mut uv1: (f32, f32),
     mut uv2: (f32, f32),
+    clip_y0: i32,
+    clip_y1: i32,
+    dst_y_off: i32,
 ) -> bool {
     let mut area = edge(p0.0, p0.1, p1.0, p1.1, p2.0, p2.1);
     if area.abs() < 1.0e-4 {
@@ -468,8 +600,8 @@ fn raster_tri(
     let max_y = p0.1.max(p1.1).max(p2.1).ceil() as i32;
     let x0 = min_x.max(0);
     let x1 = max_x.min(cw - 1);
-    let y0 = min_y.max(0);
-    let y1 = max_y.min(ch - 1);
+    let y0 = min_y.max(clip_y0);
+    let y1 = max_y.min(clip_y1);
     if x0 > x1 || y0 > y1 {
         return false;
     }
@@ -483,6 +615,8 @@ fn raster_tri(
     let dy1 = p0.1 - p2.1;
     let dx2 = p1.0 - p0.0;
     let dy2 = p1.1 - p0.1;
+    let (span_buf, span_n) = span_edges(p0, p1, p2);
+    let span = &span_buf[..span_n];
     // Validate the aligned u32 fast path once per triangle. All offsets into the pixel
     // buffers are multiples of 4 when `stride` is a multiple of 4, so a 4-byte aligned base
     // pointer guarantees aligned 4-byte accesses. Anything unexpected falls back to the
@@ -532,6 +666,7 @@ fn raster_tri(
                     x1,
                     y0,
                     y1,
+                    dst_y_off,
                 )
             };
         }
@@ -539,11 +674,14 @@ fn raster_tri(
         let dst_ptr = dst.as_mut_ptr();
         for y in y0..=y1 {
             let py = y as f32 + 0.5;
+            let Some((rx0, rx1)) = row_span_edges(span, py, x0, x1) else {
+                continue;
+            };
             let row0 = (py - p1.1) * dx0;
             let row1 = (py - p2.1) * dx1;
             let row2 = (py - p0.1) * dx2;
-            let row = (y as usize) * (cw as usize) * 4;
-            for x in x0..=x1 {
+            let row = ((y - dst_y_off) as usize) * (cw as usize) * 4;
+            for x in rx0..=rx1 {
                 let px = x as f32 + 0.5;
                 let w0 = ((px - p1.0) * dy0 - row0) * inv_area;
                 let w1 = ((px - p2.0) * dy1 - row1) * inv_area;
@@ -569,11 +707,14 @@ fn raster_tri(
     } else {
         for y in y0..=y1 {
             let py = y as f32 + 0.5;
+            let Some((rx0, rx1)) = row_span_edges(span, py, x0, x1) else {
+                continue;
+            };
             let row0 = (py - p1.1) * dx0;
             let row1 = (py - p2.1) * dx1;
             let row2 = (py - p0.1) * dx2;
-            let row = (y as usize) * (cw as usize) * 4;
-            for x in x0..=x1 {
+            let row = ((y - dst_y_off) as usize) * (cw as usize) * 4;
+            for x in rx0..=rx1 {
                 let px = x as f32 + 0.5;
                 let w0 = ((px - p1.0) * dy0 - row0) * inv_area;
                 let w1 = ((px - p2.0) * dy1 - row1) * inv_area;
@@ -630,6 +771,7 @@ unsafe fn raster_tri_avx2(
     x1: i32,
     y0: i32,
     y1: i32,
+    dst_y_off: i32,
 ) -> bool {
     use std::arch::x86_64::*;
     let _ = ch;
@@ -652,18 +794,23 @@ unsafe fn raster_tri_avx2(
     let uv1y = _mm256_set1_ps(uv1.1);
     let uv2x = _mm256_set1_ps(uv2.0);
     let uv2y = _mm256_set1_ps(uv2.1);
+    let (span_buf, span_n) = span_edges(p0, p1, p2);
+    let span = &span_buf[..span_n];
     let mut drew = false;
     for y in y0..=y1 {
         let py = y as f32 + 0.5;
+        let Some((rx0, rx1)) = row_span_edges(span, py, x0, x1) else {
+            continue;
+        };
         let row0 = (py - p1.1) * dx0;
         let row1 = (py - p2.1) * dx1;
         let row2 = (py - p0.1) * dx2;
         let row0v = _mm256_set1_ps(row0);
         let row1v = _mm256_set1_ps(row1);
         let row2v = _mm256_set1_ps(row2);
-        let row = (y as usize) * (cw as usize) * 4;
-        let mut x = x0;
-        while x + 7 <= x1 {
+        let row = ((y - dst_y_off) as usize) * (cw as usize) * 4;
+        let mut x = rx0;
+        while x + 7 <= rx1 {
             let xi = _mm256_add_epi32(_mm256_set1_epi32(x), offs);
             let px = _mm256_add_ps(_mm256_cvtepi32_ps(xi), half);
             let w0 = _mm256_mul_ps(
@@ -685,7 +832,7 @@ unsafe fn raster_tri_avx2(
                 ),
                 _mm256_cmp_ps::<_CMP_GE_OQ>(w2, eps),
             );
-            let mut mask = _mm256_movemask_ps(inside) as u32;
+            let mask = _mm256_movemask_ps(inside) as u32;
             if mask != 0 {
                 let u = _mm256_add_ps(
                     _mm256_add_ps(_mm256_mul_ps(w0, uv0x), _mm256_mul_ps(w1, uv1x)),
@@ -703,22 +850,41 @@ unsafe fn raster_tri_avx2(
                     _mm256_max_epi32(_mm256_cvttps_epi32(_mm256_floor_ps(v)), zero_i),
                     max_sy,
                 );
-                let mut sxa = [0i32; 8];
-                let mut sya = [0i32; 8];
-                _mm256_storeu_si256(sxa.as_mut_ptr() as *mut __m256i, sx);
-                _mm256_storeu_si256(sya.as_mut_ptr() as *mut __m256i, sy);
-                while mask != 0 {
-                    let lane = mask.trailing_zeros() as usize;
-                    let si = sya[lane] as usize * stride + sxa[lane] as usize * 4;
-                    let di = row + (x as usize + lane) * 4;
-                    copy_pixel_u32(src_ptr.add(si), dst_ptr.add(di));
-                    mask &= mask - 1;
+                let di = row + (x as usize) * 4;
+                let s = [
+                    (_mm256_extract_epi32::<0>(sy) as usize) * stride
+                        + (_mm256_extract_epi32::<0>(sx) as usize) * 4,
+                    (_mm256_extract_epi32::<1>(sy) as usize) * stride
+                        + (_mm256_extract_epi32::<1>(sx) as usize) * 4,
+                    (_mm256_extract_epi32::<2>(sy) as usize) * stride
+                        + (_mm256_extract_epi32::<2>(sx) as usize) * 4,
+                    (_mm256_extract_epi32::<3>(sy) as usize) * stride
+                        + (_mm256_extract_epi32::<3>(sx) as usize) * 4,
+                    (_mm256_extract_epi32::<4>(sy) as usize) * stride
+                        + (_mm256_extract_epi32::<4>(sx) as usize) * 4,
+                    (_mm256_extract_epi32::<5>(sy) as usize) * stride
+                        + (_mm256_extract_epi32::<5>(sx) as usize) * 4,
+                    (_mm256_extract_epi32::<6>(sy) as usize) * stride
+                        + (_mm256_extract_epi32::<6>(sx) as usize) * 4,
+                    (_mm256_extract_epi32::<7>(sy) as usize) * stride
+                        + (_mm256_extract_epi32::<7>(sx) as usize) * 4,
+                ];
+                if mask == 0xFF {
+                    for (lane, &si) in s.iter().enumerate() {
+                        copy_pixel_u32(src_ptr.add(si), dst_ptr.add(di + lane * 4));
+                    }
+                } else {
+                    for (lane, &si) in s.iter().enumerate() {
+                        if mask & (1u32 << lane) != 0 {
+                            copy_pixel_u32(src_ptr.add(si), dst_ptr.add(di + lane * 4));
+                        }
+                    }
                 }
                 drew = true;
             }
             x += 8;
         }
-        while x <= x1 {
+        while x <= rx1 {
             let px = x as f32 + 0.5;
             let w0 = ((px - p1.0) * dy0 - row0) * inv_area;
             let w1 = ((px - p2.0) * dy1 - row1) * inv_area;
@@ -799,6 +965,350 @@ fn clear_bbox(dst: &mut [u8], cw: i32, ch: i32, bbox: BBox) {
     }
 }
 
+/// Canvas pixel area above which steady frames are rasterized in horizontal bands across up to
+/// 4 threads. Below this size serial rasterization already fits comfortably inside a 60 fps
+/// frame budget, so avoid thread-spawn overhead.
+const PARALLEL_RENDER_MIN_PIXELS: i64 = 1_500_000;
+
+#[allow(clippy::too_many_arguments)]
+fn render_band(
+    src: &[u8],
+    sw: i32,
+    sh: i32,
+    stride: usize,
+    dst: &mut [u8],
+    cw: i32,
+    band_top: i32,
+    band_h: i32,
+    grid: &[PointF],
+    tiles: usize,
+    canvas_left: i32,
+    canvas_top: i32,
+    clear: Option<BBox>,
+) -> bool {
+    if let Some((x0, y0, x1, y1)) = clear {
+        let by0 = y0.max(band_top);
+        let by1 = y1.min(band_top + band_h - 1);
+        if by0 <= by1 {
+            clear_bbox(dst, cw, band_h, (x0, by0 - band_top, x1, by1 - band_top));
+        }
+    }
+    let mut any = false;
+    let row = tiles + 1;
+    let clip_y0 = band_top;
+    let clip_y1 = band_top + band_h - 1;
+    for ty in 0..tiles {
+        for tx in 0..tiles {
+            let p1 = grid[ty * row + tx];
+            let p2 = grid[ty * row + tx + 1];
+            let p3 = grid[(ty + 1) * row + tx];
+            let p4 = grid[(ty + 1) * row + tx + 1];
+            let c1 = (p1.x - canvas_left as f32, p1.y - canvas_top as f32);
+            let c2 = (p2.x - canvas_left as f32, p2.y - canvas_top as f32);
+            let c3 = (p3.x - canvas_left as f32, p3.y - canvas_top as f32);
+            let c4 = (p4.x - canvas_left as f32, p4.y - canvas_top as f32);
+            let u0 = (tx as f32) * (sw as f32) / (tiles as f32);
+            let u1 = ((tx + 1) as f32) * (sw as f32) / (tiles as f32);
+            let v0 = (ty as f32) * (sh as f32) / (tiles as f32);
+            let v1 = ((ty + 1) as f32) * (sh as f32) / (tiles as f32);
+            if raster_tri_clipped(
+                src,
+                sw,
+                sh,
+                stride,
+                dst,
+                cw,
+                band_h,
+                c1,
+                c2,
+                c3,
+                (u0, v0),
+                (u1, v0),
+                (u0, v1),
+                clip_y0,
+                clip_y1,
+                band_top,
+            ) {
+                any = true;
+            }
+            if raster_tri_clipped(
+                src,
+                sw,
+                sh,
+                stride,
+                dst,
+                cw,
+                band_h,
+                c2,
+                c4,
+                c3,
+                (u1, v0),
+                (u1, v1),
+                (u0, v1),
+                clip_y0,
+                clip_y1,
+                band_top,
+            ) {
+                any = true;
+            }
+        }
+    }
+    any
+}
+
+fn parallel_render_threads(cw: i32, ch: i32) -> usize {
+    let area = (cw as i64).saturating_mul(ch as i64);
+    let avail = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    if area >= PARALLEL_RENDER_MIN_PIXELS && avail >= 2 {
+        avail.min(4).min(ch.max(1) as usize)
+    } else {
+        1
+    }
+}
+
+/// Per-frame job sent to a persistent band worker. Raw addresses are reconstructed only inside
+/// `run_render_job`; the pool waits for every worker to report completion before `render`
+/// returns, so `dst` is exclusively borrowed and `src`/`grid` stay alive for the whole job.
+struct RenderJob {
+    quit: bool,
+    src_ptr: usize,
+    src_len: usize,
+    dst_ptr: usize,
+    dst_len: usize,
+    sw: i32,
+    sh: i32,
+    stride: usize,
+    cw: i32,
+    band_top: i32,
+    band_h: i32,
+    grid_ptr: usize,
+    grid_len: usize,
+    tiles: usize,
+    canvas_left: i32,
+    canvas_top: i32,
+    clear: Option<BBox>,
+}
+
+unsafe fn run_render_job(job: &RenderJob) -> bool {
+    let src = std::slice::from_raw_parts(job.src_ptr as *const u8, job.src_len);
+    let dst = std::slice::from_raw_parts_mut(job.dst_ptr as *mut u8, job.dst_len);
+    let grid = std::slice::from_raw_parts(job.grid_ptr as *const PointF, job.grid_len);
+    render_band(
+        src,
+        job.sw,
+        job.sh,
+        job.stride,
+        dst,
+        job.cw,
+        job.band_top,
+        job.band_h,
+        grid,
+        job.tiles,
+        job.canvas_left,
+        job.canvas_top,
+        job.clear,
+    )
+}
+
+/// Persistent band-worker pool created lazily for one animation after its first frame, so the
+/// Hook's first-frame gate never pays thread creation cost and steady frames avoid per-frame
+/// thread spawn latency.
+struct RenderPool {
+    workers: Vec<JoinHandle<()>>,
+    senders: Vec<Sender<RenderJob>>,
+    done_rx: Receiver<bool>,
+    n: usize,
+}
+
+impl RenderPool {
+    fn new(threads: usize) -> Self {
+        let n = threads.max(2);
+        let (done_tx, done_rx) = mpsc::channel::<bool>();
+        let mut senders = Vec::with_capacity(n - 1);
+        let mut workers = Vec::with_capacity(n - 1);
+        for _ in 1..n {
+            let (tx, rx) = mpsc::channel::<RenderJob>();
+            senders.push(tx);
+            let done = done_tx.clone();
+            workers.push(std::thread::spawn(move || {
+                unsafe {
+                    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+                }
+                while let Ok(job) = rx.recv() {
+                    if job.quit {
+                        break;
+                    }
+                    let any = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                        run_render_job(&job)
+                    }))
+                    .unwrap_or(false);
+                    if done.send(any).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        Self {
+            workers,
+            senders,
+            done_rx,
+            n,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render(
+        &self,
+        src: &[u8],
+        sw: i32,
+        sh: i32,
+        stride: usize,
+        dst: &mut [u8],
+        cw: i32,
+        ch: i32,
+        grid: &[PointF],
+        tiles: usize,
+        canvas_left: i32,
+        canvas_top: i32,
+        clear: Option<BBox>,
+    ) -> bool {
+        let n = self.n.min(ch.max(1) as usize).max(1);
+        if n <= 1 {
+            return render_band(
+                src,
+                sw,
+                sh,
+                stride,
+                dst,
+                cw,
+                0,
+                ch,
+                grid,
+                tiles,
+                canvas_left,
+                canvas_top,
+                clear,
+            );
+        }
+        let row_bytes = cw as usize * 4;
+        let base = ch / n as i32;
+        let rem = ch % n as i32;
+        let mut bands = Vec::with_capacity(n);
+        let mut top = 0i32;
+        for i in 0..n {
+            let h = base + if (i as i32) < rem { 1 } else { 0 };
+            bands.push((top, h));
+            top += h;
+        }
+        let dst_base = dst.as_mut_ptr() as usize;
+        let src_ptr = src.as_ptr() as usize;
+        let grid_ptr = grid.as_ptr() as usize;
+        let mut any = false;
+        let mut expected = 0usize;
+        for i in 1..n {
+            let (bt, bh) = bands[i];
+            let job = RenderJob {
+                quit: false,
+                src_ptr,
+                src_len: src.len(),
+                dst_ptr: dst_base + (bt as usize) * row_bytes,
+                dst_len: (bh as usize) * row_bytes,
+                sw,
+                sh,
+                stride,
+                cw,
+                band_top: bt,
+                band_h: bh,
+                grid_ptr,
+                grid_len: grid.len(),
+                tiles,
+                canvas_left,
+                canvas_top,
+                clear,
+            };
+            if self.senders[i - 1].send(job).is_err() {
+                // Worker unexpectedly exited: render this band synchronously as a safe fallback.
+                let band_dst =
+                    &mut dst[(bt as usize) * row_bytes..(bt as usize + bh as usize) * row_bytes];
+                if render_band(
+                    src,
+                    sw,
+                    sh,
+                    stride,
+                    band_dst,
+                    cw,
+                    bt,
+                    bh,
+                    grid,
+                    tiles,
+                    canvas_left,
+                    canvas_top,
+                    clear,
+                ) {
+                    any = true;
+                }
+            } else {
+                expected += 1;
+            }
+        }
+        let (bt0, bh0) = bands[0];
+        if render_band(
+            src,
+            sw,
+            sh,
+            stride,
+            &mut dst[..(bh0 as usize) * row_bytes],
+            cw,
+            bt0,
+            bh0,
+            grid,
+            tiles,
+            canvas_left,
+            canvas_top,
+            clear,
+        ) {
+            any = true;
+        }
+        for _ in 0..expected {
+            if let Ok(v) = self.done_rx.recv() {
+                any |= v;
+            }
+        }
+        any
+    }
+}
+
+impl Drop for RenderPool {
+    fn drop(&mut self) {
+        for tx in &self.senders {
+            let _ = tx.send(RenderJob {
+                quit: true,
+                src_ptr: 0,
+                src_len: 0,
+                dst_ptr: 0,
+                dst_len: 0,
+                sw: 0,
+                sh: 0,
+                stride: 0,
+                cw: 0,
+                band_top: 0,
+                band_h: 0,
+                grid_ptr: 0,
+                grid_len: 0,
+                tiles: 0,
+                canvas_left: 0,
+                canvas_top: 0,
+                clear: None,
+            });
+        }
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// Renders one frame into `dst` using a bounded clear instead of a full-canvas clear.
 ///
 /// `prev_bbox` is the grid bounding box returned by the previous rendered frame (`None` means
@@ -823,66 +1333,29 @@ fn render_frame(
     prev_bbox: Option<BBox>,
 ) -> (bool, Option<BBox>) {
     let cur_bbox = grid_canvas_bbox(grid, canvas_left, canvas_top, cw, ch);
-    match prev_bbox {
-        None => dst.fill(0),
-        Some(_) => {
-            if let Some(clear) = union_bbox(prev_bbox, cur_bbox) {
-                clear_bbox(dst, cw, ch, clear);
-            }
-        }
+    if cw <= 0 || ch <= 0 {
+        return (false, cur_bbox);
     }
-    let mut any = false;
-    let row = tiles + 1;
-    for ty in 0..tiles {
-        for tx in 0..tiles {
-            let p1 = grid[ty * row + tx];
-            let p2 = grid[ty * row + tx + 1];
-            let p3 = grid[(ty + 1) * row + tx];
-            let p4 = grid[(ty + 1) * row + tx + 1];
-            let c1 = (p1.x - canvas_left as f32, p1.y - canvas_top as f32);
-            let c2 = (p2.x - canvas_left as f32, p2.y - canvas_top as f32);
-            let c3 = (p3.x - canvas_left as f32, p3.y - canvas_top as f32);
-            let c4 = (p4.x - canvas_left as f32, p4.y - canvas_top as f32);
-            let u0 = (tx as f32) * (sw as f32) / (tiles as f32);
-            let u1 = ((tx + 1) as f32) * (sw as f32) / (tiles as f32);
-            let v0 = (ty as f32) * (sh as f32) / (tiles as f32);
-            let v1 = ((ty + 1) as f32) * (sh as f32) / (tiles as f32);
-            if raster_tri(
-                src,
-                sw,
-                sh,
-                stride,
-                dst,
-                cw,
-                ch,
-                c1,
-                c2,
-                c3,
-                (u0, v0),
-                (u1, v0),
-                (u0, v1),
-            ) {
-                any = true;
-            }
-            if raster_tri(
-                src,
-                sw,
-                sh,
-                stride,
-                dst,
-                cw,
-                ch,
-                c2,
-                c4,
-                c3,
-                (u1, v0),
-                (u1, v1),
-                (u0, v1),
-            ) {
-                any = true;
-            }
-        }
-    }
+    let clear = if prev_bbox.is_none() {
+        Some((0, 0, cw - 1, ch - 1))
+    } else {
+        union_bbox(prev_bbox, cur_bbox)
+    };
+    let any = render_band(
+        src,
+        sw,
+        sh,
+        stride,
+        dst,
+        cw,
+        0,
+        ch,
+        grid,
+        tiles,
+        canvas_left,
+        canvas_top,
+        clear,
+    );
     (any, cur_bbox)
 }
 
@@ -963,7 +1436,7 @@ unsafe fn signal_uncloak_and_wait(opts: &RenderOptions) -> bool {
 /// full canvas resources: still honors restore uncloak handshake, destroys any created
 /// Ghost, resets transitions and signals done so the Hook gate/cleanup never deadlocks.
 unsafe fn finish_without_ghost(opts: &RenderOptions, metrics: &mut RenderMetrics, ghost: HWND) {
-    if opts.cloaked_teardown && opts.we_cloaked {
+    if opts.is_restore && opts.we_cloaked {
         let ok = signal_uncloak_and_wait(opts);
         if !ok {
             metrics.uncloak_failed = true;
@@ -998,6 +1471,25 @@ pub fn render_genie(
     source: &FrameSource<'_>,
     opts: &RenderOptions,
 ) -> Result<RenderMetrics, String> {
+    struct PriorityGuard {
+        prev: i32,
+    }
+    impl Drop for PriorityGuard {
+        fn drop(&mut self) {
+            if self.prev != THREAD_PRIORITY_ERROR_RETURN {
+                unsafe {
+                    SetThreadPriority(GetCurrentThread(), self.prev);
+                }
+            }
+        }
+    }
+    let _priority_guard = unsafe {
+        let prev = GetThreadPriority(GetCurrentThread());
+        if prev != THREAD_PRIORITY_ERROR_RETURN {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        }
+        PriorityGuard { prev }
+    };
     let freq = qpc_freq();
     let freq_f = freq as f64;
     let t_setup0 = qpc_now();
@@ -1134,7 +1626,7 @@ pub fn render_genie(
     // GDI setup above overlapped capture. Wait (bounded) for the fully written snapshot before
     // reading pixels or presenting anything; a cancel/timeout releases everything and never shows
     // a Ghost.
-    if !opts.is_restore && !opts.is_zoom {
+    if !opts.is_restore {
         let cap_wait = unsafe { wait_for_capture_ready(opts, 40) };
         if cap_wait != CaptureWaitResult::Ready {
             let cancelled =
@@ -1181,8 +1673,8 @@ pub fn render_genie(
     let interval_ticks = (interval_ms * freq_f / 1000.0).round() as i64;
     let period_ticks = period_ms * freq_f / 1000.0;
     let period_ticks_i = period_ticks.round().max(1.0) as i64;
-    let lead_ticks = (1.8 * freq_f / 1000.0).round() as i64;
-    let phase_ticks = (0.35 * freq_f / 1000.0).round() as i64;
+    let lead_ticks = (1.2 * freq_f / 1000.0).round() as i64;
+    let phase_ticks = (0.15 * freq_f / 1000.0).round() as i64;
     let duration = opts.duration_ms.max(50.0);
     let frames_planned = ((duration / interval_ms).round() as u64).max(2);
     let eff_duration_ticks = frames_planned as f64 * interval_ticks as f64;
@@ -1222,6 +1714,8 @@ pub fn render_genie(
     } else {
         None
     };
+    let pool_threads = parallel_render_threads(cw, ch);
+    let mut render_pool: Option<RenderPool> = None;
 
     'anim: loop {
         if cancelled {
@@ -1284,6 +1778,49 @@ pub fn render_genie(
                     canvas.left,
                     canvas.top,
                 )
+            } else if pool_threads > 1 {
+                if render_pool.is_none() {
+                    render_pool = Some(RenderPool::new(pool_threads));
+                }
+                let cur_bbox = grid_canvas_bbox(&grid_buf, canvas.left, canvas.top, cw, ch);
+                let clear = if prev_bbox.is_none() {
+                    Some((0, 0, cw - 1, ch - 1))
+                } else {
+                    union_bbox(prev_bbox, cur_bbox)
+                };
+                let any = if let Some(pool) = render_pool.as_ref() {
+                    pool.render(
+                        source.pixels,
+                        sw,
+                        sh,
+                        stride,
+                        dst,
+                        cw,
+                        ch,
+                        &grid_buf,
+                        tiles,
+                        canvas.left,
+                        canvas.top,
+                        clear,
+                    )
+                } else {
+                    render_frame(
+                        source.pixels,
+                        sw,
+                        sh,
+                        stride,
+                        dst,
+                        cw,
+                        ch,
+                        &grid_buf,
+                        tiles,
+                        canvas.left,
+                        canvas.top,
+                        prev_bbox,
+                    )
+                    .0
+                };
+                (any, cur_bbox)
             } else {
                 render_frame(
                     source.pixels,
@@ -1483,7 +2020,7 @@ pub fn render_genie(
                 "RFRAME seq={} pid={} dir={} idx={} presented={} degenerate={} frame_start={} raster_start={} raster_end={} submit_start={} submit_end={} display_target={} frame_end={} elapsed_ms={:.3} raw={:.4} p={:.4}",
                 opts.seq,
                 opts.source_pid,
-                opts.dir_name,
+                if opts.is_restore { "restore" } else { "minimize" },
                 frame_idx,
                 presented_this_frame,
                 degenerate,
@@ -1509,6 +2046,7 @@ pub fn render_genie(
         }
     }
     let loop_end_qpc = qpc_now();
+    drop(render_pool);
     let tr_loop_end = if tracing { loop_end_qpc } else { 0 };
     metrics.cancelled = cancelled;
     metrics.total_ms = (loop_end_qpc - start_loop) as f64 * 1000.0 / freq_f;
@@ -1541,7 +2079,7 @@ pub fn render_genie(
     // Teardown order: for restore, request the window-owning Hook to uncloak WHILE ghost still
     // covers it, wait boundedly for a verified ack or explicit failure, then destroy ghost,
     // then restore transitions. A timeout is never treated as success.
-    if opts.cloaked_teardown && opts.we_cloaked {
+    if opts.is_restore && opts.we_cloaked {
         if opts.uncloak_event.is_some() {
             let ok = unsafe { signal_uncloak_and_wait(opts) };
             if !ok {
@@ -1585,7 +2123,11 @@ pub fn render_genie(
     if tracing {
         use std::fmt::Write as _;
         let tr_done_sig = qpc_now();
-        let dir = opts.dir_name;
+        let dir = if opts.is_restore {
+            "restore"
+        } else {
+            "minimize"
+        };
         let mut block = String::with_capacity(320 + tr_frames.len());
         let _ = writeln!(
             block,
@@ -2433,6 +2975,68 @@ mod tests {
     // pre-optimization oracle. Run in release only:
     //   cargo test --release -p lumendockd bench_formal_render_frame_before_after -- --ignored --nocapture
     #[test]
+    fn parallel_render_byte_identical_to_serial() {
+        let sw = 640usize;
+        let sh = 400usize;
+        let src = make_test_image(sw, sh);
+        let stride = sw * 4;
+        let source = RectI32::new(100, 100, 100 + sw as i32, 100 + sh as i32);
+        let target = RectI32::new(40, 700, 180, 750);
+        let tiles = 16usize;
+        let frames = 10usize;
+        let (cl, ct, cw, ch) = (20i32, 80i32, 760i32, 680i32);
+        let bytes = (cw as usize) * (ch as usize) * 4;
+        let mut grids = animation_grids(source, target, tiles, frames, false);
+        grids.extend(animation_grids(source, target, tiles, frames, true));
+        let mut dst_serial = vec![0xCCu8; bytes];
+        let mut dst_parallel = vec![0xCCu8; bytes];
+        let mut prev_serial: Option<BBox> = None;
+        let mut prev_parallel: Option<BBox> = None;
+        let pool = RenderPool::new(4);
+        for (idx, grid) in grids.iter().enumerate() {
+            let (a1, b1) = render_frame(
+                &src,
+                sw as i32,
+                sh as i32,
+                stride,
+                &mut dst_serial,
+                cw,
+                ch,
+                grid,
+                tiles,
+                cl,
+                ct,
+                prev_serial,
+            );
+            let b2 = grid_canvas_bbox(grid, cl, ct, cw, ch);
+            let clear = if prev_parallel.is_none() {
+                Some((0, 0, cw - 1, ch - 1))
+            } else {
+                union_bbox(prev_parallel, b2)
+            };
+            let a2 = pool.render(
+                &src,
+                sw as i32,
+                sh as i32,
+                stride,
+                &mut dst_parallel,
+                cw,
+                ch,
+                grid,
+                tiles,
+                cl,
+                ct,
+                clear,
+            );
+            prev_serial = b1;
+            prev_parallel = b2;
+            assert_eq!(a1, a2, "frame {idx}: any mismatch");
+            assert_eq!(b1, b2, "frame {idx}: bbox mismatch");
+            assert_eq!(dst_serial, dst_parallel, "frame {idx}: byte mismatch");
+        }
+    }
+
+    #[test]
     fn target_refresh_multiple_selects_refresh_divisors_near_60hz() {
         assert_eq!(target_refresh_multiple(60.0), 1); // 60 fps
         assert_eq!(target_refresh_multiple(75.0), 1); // 75 fps
@@ -2565,5 +3169,70 @@ mod tests {
             ra, r50, r95, rmax, oa, o50, o95, omax
         );
         assert_eq!(mismatches, 0);
+    }
+
+    // Full 1080p-class canvas timing (source 1920x1032, canvas 1920x1065, 22 frames) comparing
+    // serial rasterization with the persistent band-worker pool used by render_genie.
+    #[test]
+    #[ignore = "timing benchmark; run with --release --ignored --nocapture"]
+    fn bench_1080p_render_frame() {
+        let sw = 1920usize;
+        let sh = 1032usize;
+        let src = make_test_image(sw, sh);
+        let stride = sw * 4;
+        let source = RectI32::new(0, 0, sw as i32, sh as i32);
+        let target = RectI32::new(525, 1032, 547, 1065);
+        let tiles = 28usize;
+        let frames = 22usize;
+        let (cl, ct, cw, ch) = (0i32, 0i32, 1920i32, 1065i32);
+        let bytes = (cw as usize) * (ch as usize) * 4;
+        let freq = qpc_freq();
+        let reps = 5usize;
+        let grids = animation_grids(source, target, tiles, frames, false);
+        let mut dst = vec![0u8; bytes];
+        let mut serial_times = Vec::with_capacity(grids.len() * reps);
+        let mut pool_times = Vec::with_capacity(grids.len() * reps);
+        let pool_threads = parallel_render_threads(cw, ch);
+        for _ in 0..reps {
+            let mut prev_bbox = None;
+            for g in &grids {
+                let t0 = qpc_now();
+                let (_, b) = render_frame(
+                    &src, sw as i32, sh as i32, stride, &mut dst, cw, ch, g, tiles, cl, ct,
+                    prev_bbox,
+                );
+                let t1 = qpc_now();
+                prev_bbox = b;
+                serial_times.push((t1 - t0) as f64 * 1000.0 / freq as f64);
+            }
+            let pool = RenderPool::new(pool_threads);
+            let mut prev_bbox = None;
+            for g in &grids {
+                let b = grid_canvas_bbox(g, cl, ct, cw, ch);
+                let clear = if prev_bbox.is_none() {
+                    Some((0, 0, cw - 1, ch - 1))
+                } else {
+                    union_bbox(prev_bbox, b)
+                };
+                let t0 = qpc_now();
+                let _ = pool.render(
+                    &src, sw as i32, sh as i32, stride, &mut dst, cw, ch, g, tiles, cl, ct, clear,
+                );
+                let t1 = qpc_now();
+                prev_bbox = b;
+                pool_times.push((t1 - t0) as f64 * 1000.0 / freq as f64);
+            }
+        }
+        let stat = |v: &mut Vec<f64>| {
+            let avg = v.iter().sum::<f64>() / v.len() as f64;
+            let (p50, p95, max) = summarize_in_place(v);
+            (avg, p50, p95, max)
+        };
+        let (sa, s50, s95, smax) = stat(&mut serial_times);
+        let (pa, p50, p95, pmax) = stat(&mut pool_times);
+        println!(
+            "BENCH_1080P tiles={tiles} frames={} reps={reps} pool_threads={pool_threads} serial_avg={sa:.3} serial_p50={s50:.3} serial_p95={s95:.3} serial_max={smax:.3} pool_avg={pa:.3} pool_p50={p50:.3} pool_p95={p95:.3} pool_max={pmax:.3}",
+            grids.len()
+        );
     }
 }
